@@ -26,6 +26,10 @@ class IqScene {
   // frequency f appears at dialOffsetHz + f. `gain` scales the audio.
   void addUsbAudio(const std::vector<float>& audio, double audioRate, double dialOffsetHz, double startSeconds,
                    double gain = 1.0);
+  // The same audio as double sideband around `carrierOffsetHz` (both
+  // sidebands; add the carrier with addCarrier for AM).
+  void addDsbAudio(const std::vector<float>& audio, double audioRate, double carrierOffsetHz, double startSeconds,
+                   double gain = 1.0);
   // A carrier of amplitude `amplitude` (full scale = 1) from start to stop.
   void addCarrier(double offsetHz, double amplitude, double startSeconds, double stopSeconds);
   // Complex white Gaussian noise: `dbfs` total power over the whole band.
@@ -50,6 +54,16 @@ class IqScene {
 // sends it: GFSK, the message alone (no padding). Ported from ft8_lib's
 // demo/gen_ft8.c (MIT, Karlis Goba).
 std::vector<float> ftxAudio(const std::string& message, double toneHz, bool ft4, double sampleRate = 12000.0);
+
+// Speech-like audio at 12 kHz, 300 to 2700 Hz (an SSB transmitter's band):
+// words of 2 to 4 syllables with pauses between them, each word continuous
+// voicing (every harmonic of a pitch drifting around 100 to 180 Hz, weighted
+// by three formants gliding between five vowels, falling 6 dB an octave as
+// speech does), syllables separated by
+// 10 dB dips, most after a fricative or a stop. Not speech, but what the voice
+// detector measures in speech: pitch, pauses and a moving spectrum, at the
+// levels of real SSB voice. For tests only.
+std::vector<float> speechLikeAudio(double seconds, uint32_t seed);
 
 // The audio's power, for setting SNRs.
 double meanPower(const std::vector<float>& audio);

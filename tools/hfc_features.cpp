@@ -2,7 +2,7 @@
 // and scoring the learned family model (tools/ml/).
 //
 //   hfc_features FILE.f32 [--rate 12000] [--windows 3] [--seconds 8]
-//                [--centre HZ --bw HZ] [--snr DB] [--seed N] [--spectrogram]
+//                [--centre HZ --bw HZ] [--snr DB] [--seed N] [--spectrogram] [--json]
 //
 // FILE is raw mono 32-bit float audio (ffmpeg -f f32le). Without --centre
 // and --bw the strongest band of the file's averaged spectrum is taken (the
@@ -11,7 +11,8 @@
 // over the file: the band, the meter's summary and family, the feature
 // vector, and with --spectrogram a 64 x 48 picture of the band (time x
 // frequency, log power, 0..1). --snr adds white noise for that ratio of the
-// file's power to the noise in 3 kHz.
+// file's power to the noise in 3 kHz. --json prints instead each window's
+// measurements as the program logs them.
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -134,13 +135,13 @@ std::vector<float> spectrogram(const float* a, std::size_t len, double rate, dou
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::fprintf(stderr, "usage: hfc_features FILE.f32 [--rate HZ] [--windows N] [--seconds S] [--centre HZ --bw HZ] [--snr DB] "
-                         "[--seed N] [--spectrogram]\n");
+                         "[--seed N] [--spectrogram] [--json]\n");
     return 2;
   }
   double rate = 12000, seconds = 8, centre = 0, bw = 0, snr = 1e9;
   int windows = 3;
   unsigned seed = 1;
-  bool picture = false;
+  bool picture = false, json = false;
   for (int i = 2; i < argc; ++i) {
     const std::string o = argv[i];
     auto value = [&] { return i + 1 < argc ? std::atof(argv[++i]) : 0.0; };
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
     else if (o == "--snr") snr = value();
     else if (o == "--seed") seed = static_cast<unsigned>(value());
     else if (o == "--spectrogram") picture = true;
+    else if (o == "--json") json = true;
     else {
       std::fprintf(stderr, "unknown option %s\n", o.c_str());
       return 2;
@@ -191,6 +193,10 @@ int main(int argc, char** argv) {
     hfc::FeatureMeter meter(rate, centre, seconds);
     meter.add(a.data() + s0, n);
     const hfc::EmissionFeatures f = meter.measure(bw);
+    if (json) {  // every measurement, as the program logs it
+      std::printf("%.1f s: %s\n", start, f.json().c_str());
+      continue;
+    }
     if (!f.valid || f.vector.size() != hfc::kFeatureVector) continue;
     std::string line = "{\"centre\":" + std::to_string(centre) + ",\"bw\":" + std::to_string(bw) + ",\"start\":" +
                        std::to_string(start) + ",\"modulation\":" + hfc::jsonQuote(f.modulation) + ",\"summary\":" +

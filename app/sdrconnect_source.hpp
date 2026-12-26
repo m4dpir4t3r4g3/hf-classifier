@@ -1,6 +1,8 @@
 // The live source: SDRconnect's IQ into the ClassifierApp, and the UI's
 // commands ("listen", "tune") back to SDRconnect. Connects by itself and
-// reconnects when the connection drops; when nothing answers on this
+// reconnects when the connection drops, when SDRconnect falls silent (the
+// client's keepalive), and when the IQ stops while connected (asked for
+// again after noIqSeconds, connected afresh after noIqReconnectSeconds); when nothing answers on this
 // computer and SDRconnect is not running, starts SDRconnect_headless (and
 // stops it again at the end). Tells the UI what it is doing, as a state
 // code the UI words in the user's language (ClassifierApp::setSourceState).
@@ -31,7 +33,12 @@ struct SdrconnectOptions {
   double retrySeconds = 3;
   double headlessWaitSeconds = 20;  // for it to start answering
   std::string headlessLog;        // where SDRconnect_headless's own output goes ("" = nowhere)
-  double noIqSeconds = 5;         // connected but no IQ this long: select a radio, then report it
+  double noIqSeconds = 5;         // connected but no IQ this long: select a radio, report it, ask for IQ again
+  double noIqReconnectSeconds = 20;  // ... this long: connect afresh (repeated; every 60 s after three)
+  // The connection's keepalive (sdrconnect::Client): a ping after this much
+  // quiet, given up after this much silence.
+  double keepalivePingSeconds = sdrconnect::Client::kPingSeconds;
+  double keepaliveDeadSeconds = sdrconnect::Client::kDeadSeconds;
   double radioWaitSeconds = 30;   // for SDRconnect to report a radio after connecting (headless looks for them first)
 };
 
@@ -62,7 +69,8 @@ class SdrconnectSource {
   }
   bool connected() const { return client_.connected(); }
 
-  // A UI command for receiver `rx` (ClassifierApp::ControlFn). Returns ""
+  // A command for receiver `rx` (ClassifierApp::ControlFn): "listen",
+  // "tune", "audio" (on "1"/"0": SDRconnect's audio stream). Returns ""
   // or an error code: "not_connected", "unknown_mode", "refused_vfo:<what
   // SDRconnect reports>", "refused_centre:<...>", "unknown_command".
   std::string control(int rx, const std::string& cmd, const std::vector<JsonField>& args);
@@ -82,6 +90,9 @@ class SdrconnectSource {
 
  private:
   bool setUp(const SdrconnectOptions& opt);
+  // Starts SDRconnect's receiver if it reports "started" false (its play
+  // button); true if it was asked to.
+  bool startReceiver();
   // After connecting: waits while SDRconnect is still looking for radios,
   // and opens one if none is open. False if it gave up.
   bool awaitRadio(const SdrconnectOptions& opt, const std::function<bool()>& stop);
@@ -101,6 +112,7 @@ class SdrconnectSource {
   ClassifierApp& app_;
   sdrconnect::Client client_;
   bool want_[2] = {true, false};
+  std::atomic<bool> audioOn_{false};  // the audio stream, for a transcription
   ChildProcess headless_;
   std::string lastState_;
   std::atomic<ProbeLevels*> probeLevels_{nullptr};  // set while measuring: IQ goes there, not to the app

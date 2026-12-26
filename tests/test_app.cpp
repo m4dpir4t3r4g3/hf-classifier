@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -78,6 +79,20 @@ std::string nextOfType(WebSocket& ws, const std::string& type) {
 
 }  // namespace
 
+TEST(app_knows_eibis_seasons) {
+  // B26 from the last Sunday of October 2026 (the 25th) to the last Sunday
+  // of March 2027 (the 28th).
+  CHECK(ClassifierApp::eibiSeasonAt(1792843200) == "A26");  // 2026-10-24
+  CHECK(ClassifierApp::eibiSeasonAt(1792929600) == "B26");  // 2026-10-25
+  CHECK(ClassifierApp::eibiSeasonAt(1796385600) == "B26");  // 2026-12-04
+  CHECK(ClassifierApp::eibiSeasonAt(1806148800) == "B26");  // 2027-03-27
+  CHECK(ClassifierApp::eibiSeasonAt(1806235200) == "A27");  // 2027-03-28
+  CHECK(ClassifierApp::eibiSeasonOf("sked-b26.csv") == "B26");
+  CHECK(ClassifierApp::eibiSeasonOf("EiBi B26 (built in)") == "B26");
+  CHECK(ClassifierApp::eibiSeasonOf("sked-A27.csv") == "A27");
+  CHECK(ClassifierApp::eibiSeasonOf("dx_community.json").empty());
+}
+
 TEST(app_serves_the_ui_the_log_and_exports) {
   ClassifierApp app;
   ClassifierApp::Config cfg;
@@ -122,7 +137,27 @@ TEST(app_serves_the_ui_the_log_and_exports) {
   const std::string csv = httpGet(port, "/export.csv?min_khz=7009&max_khz=7011");
   CHECK(contains(csv, "text/csv") && contains(csv, "attachment") && contains(csv, "PSK31"));
   CHECK(!contains(httpGet(port, "/export.csv?min_khz=7100"), "PSK31"));
+  CHECK(contains(csv, "\xEF\xBB\xBF"));  // marked as UTF-8 (Excel)
   CHECK(contains(httpGet(port, "/export.json?label=PSK31"), "\"decoder\": \"PSK31\""));
+  // All of it, or a part at a time, with where the next one begins.
+  const std::string count = httpGet(port, "/api/export?count=1");
+  CHECK(contains(count, "{\"count\":") && contains(httpGet(port, "/api/export?count=1&text=g4xyz"), "{\"count\":1}"));
+  CHECK(contains(csv, "X-Total-Count: 1\r\n") && !contains(csv, "X-Next-Place"));
+  std::string place, parts;
+  int n = 0;
+  do {
+    const std::string r = httpGet(port, "/api/export?limit=1&place=" + place);
+    const std::size_t at = r.find("X-Next-Place: ");
+    CHECK(at != std::string::npos && !contains(r, "X-Total-Count"));
+    if (at == std::string::npos) break;
+    place = r.substr(at + 14, r.find('\r', at) - at - 14);
+    parts += r.substr(r.find("\r\n\r\n") + 4);
+  } while (!place.empty() && ++n < 100);
+  // The radio log in pieces, and since when one goes.
+  const std::string piece = httpGet(port, "/api/radio_log?limit=1"), log = httpGet(port, "/api/radio_log");
+  CHECK(contains(log, "],\"complete\":true}") && (contains(piece, "\"complete\":false,\"since\":17") || contains(piece, "{\"entries\":[],")));
+  CHECK(n > 0 && n < 100 && contains(parts, "\"label\":\"PSK31\"") && contains(parts, "\"received\":\"") && contains(parts, "G4XYZ"));
+  CHECK(contains(httpGet(port, "/export.csv?place=&label=PSK31"), "session,emission,rx") && !contains(httpGet(port, "/export.csv?place=1:1:0:1"), "session,emission,rx"));
   CHECK(contains(httpGet(port, "/nothing"), "404"));
   // Another name for this server (DNS rebinding) is refused.
   CHECK(contains(httpGet(port, "/api/emissions", "attacker.example:80"), "403"));
@@ -138,6 +173,173 @@ TEST(app_serves_the_ui_the_log_and_exports) {
   CHECK(contains(result, "\"ok\":false") && contains(result, "\"message\":\"not_controllable\""));
   ws.shutdown();
   app.stop();
+}
+
+// SDRconnect frozen: the connection stays open, nothing comes, pings go
+// unanswered. Before the keepalive the program waited for ever, showing "no
+// IQ"; now it gives the connection up, connects afresh, and the IQ comes
+// again.
+TEST(app_reconnects_when_sdrconnect_freezes) {
+  testing::FakeConfig fc;
+  fc.reportDelaySeconds = 0.05;
+  fc.sampleRate = 250000;
+  fc.centerHz = 7000000;
+  fc.freezeAfterSeconds = 1.0;
+  fc.freezeSeconds = 8.0;
+  testing::FakeSdrconnect fake(fc);
+  CHECK(fake.start(nullptr));
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "fake SDRconnect", nullptr));
+  std::atomic<bool> stop{false};
+  SdrconnectOptions opt;
+  opt.port = fake.port();
+  opt.retrySeconds = 0.5;
+  opt.keepalivePingSeconds = 0.5;
+  opt.keepaliveDeadSeconds = 2.0;
+  opt.noIqSeconds = 30;  // (the keepalive, not the IQ watch, is what is tested)
+  SdrconnectSource src(app);
+  std::thread t([&] { src.run(opt, stop); });
+  CHECK(waitUntil([&] { return fake.frozen(); }, 8000));
+  // Given up within the dead time, connected again while it is still frozen
+  // (the fake takes the new connection), and IQ again once it thaws.
+  CHECK(waitUntil([&] { return fake.connections() >= 2; }, 8000));
+  const uint64_t before = fake.pairsSent(0);
+  CHECK(waitUntil([&] { return !fake.frozen() && fake.pairsSent(0) > before + 100000; }, 15000));
+  CHECK(waitUntil([&] { return app.statusJson().find("\"source_state\":\"connected\"") != std::string::npos; }, 8000));
+  stop = true;
+  t.join();
+  app.stop();
+  fake.stop();
+}
+
+// The IQ stops while the connection stays alive (pings answered): asked for
+// again, then the connection made afresh, and the IQ comes again.
+TEST(app_asks_again_and_reconnects_when_the_iq_stops) {
+  testing::FakeConfig fc;
+  fc.reportDelaySeconds = 0.05;
+  fc.sampleRate = 250000;
+  fc.centerHz = 7000000;
+  fc.dropAfterSeconds = 1.0;
+  fc.dropSeconds = 1e9;  // until the stream starts again (a new connection)
+  testing::FakeSdrconnect fake(fc);
+  CHECK(fake.start(nullptr));
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "fake SDRconnect", nullptr));
+  std::atomic<bool> stop{false};
+  SdrconnectOptions opt;
+  opt.port = fake.port();
+  opt.retrySeconds = 0.5;
+  opt.noIqSeconds = 1.0;
+  opt.noIqReconnectSeconds = 3.0;
+  SdrconnectSource src(app);
+  std::thread t([&] { src.run(opt, stop); });
+  CHECK(waitUntil([&] { return app.statusJson().find("\"source_state\":\"no_iq\"") != std::string::npos; }, 10000));
+  CHECK(waitUntil([&] { return fake.connections() >= 2; }, 10000));
+  // The set-up, asked again, the new connection's set-up (which arrives a
+  // little after the connection: waited for, as on a busy PC it came late).
+  auto enables = [&] {
+    int n = 0;
+    for (const auto& e : fake.receivedEvents()) n += e.rfind("iq_stream_enable:", 0) == 0 && e.find("=true") != std::string::npos;
+    return n;
+  };
+  CHECK(waitUntil([&] { return enables() >= 3; }, 5000));
+  stop = true;
+  t.join();
+  app.stop();
+  fake.stop();
+}
+
+// SDRconnect's receiver not started (its play button): the program starts it,
+// and the IQ comes (2026-11-29: the user had to start it before the program).
+TEST(app_starts_sdrconnects_receiver_when_it_is_stopped) {
+  testing::FakeConfig fc;
+  fc.reportDelaySeconds = 0.05;
+  fc.sampleRate = 250000;
+  fc.centerHz = 7000000;
+  fc.receiverStopped = true;
+  testing::FakeSdrconnect fake(fc);
+  CHECK(fake.start(nullptr));
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "fake SDRconnect", nullptr));
+  std::atomic<bool> stop{false};
+  SdrconnectOptions opt;
+  opt.port = fake.port();
+  opt.retrySeconds = 0.5;
+  SdrconnectSource src(app);
+  std::thread t([&] { src.run(opt, stop); });
+  CHECK(waitUntil([&] { return fake.pairsSent(0) > 100000; }, 10000));
+  bool started = false;
+  for (const auto& e : fake.receivedEvents()) started = started || (e.rfind("device_stream_enable", 0) == 0 && e.find("true") != std::string::npos);
+  CHECK(started);
+  CHECK(fake.property("started", 0) == "true");
+  stop = true;
+  t.join();
+  app.stop();
+  fake.stop();
+}
+
+// SDRconnect closed while the program runs, and started again later: the
+// program waits for it and carries on (2026-11-29: it did not come back).
+TEST(app_carries_on_when_sdrconnect_is_closed_and_started_again) {
+  testing::FakeConfig fc;
+  fc.reportDelaySeconds = 0.05;
+  fc.sampleRate = 250000;
+  fc.centerHz = 7000000;
+  auto fake = std::make_unique<testing::FakeSdrconnect>(fc);
+  CHECK(fake->start(nullptr));
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "fake SDRconnect", nullptr));
+  std::atomic<bool> stop{false};
+  SdrconnectOptions opt;
+  opt.port = fake->port();
+  opt.retrySeconds = 0.5;
+  opt.startHeadless = false;
+#ifdef HFC_FAKE_SDRCONNECT
+  // As on the user's PC: SDRconnect installed (found), not started by this
+  // program, so "no_answer" while it is closed.
+  opt.headlessPath = HFC_FAKE_SDRCONNECT;
+#endif
+  SdrconnectSource src(app);
+  std::thread t([&] { src.run(opt, stop); });
+  auto state = [&app] { return app.statusJson(); };
+  CHECK(waitUntil([&] { return fake->pairsSent(0) > 100000; }, 10000));
+  CHECK(waitUntil([&] { return state().find("\"source_state\":\"connected\"") != std::string::npos; }, 8000));
+  // Closed: the program notices and keeps trying.
+  fake->stop();
+  fake.reset();
+  CHECK(waitUntil([&] { return state().find("\"source_state\":\"connected\"") == std::string::npos; }, 8000));
+#ifdef HFC_FAKE_SDRCONNECT
+  CHECK(waitUntil([&] { return state().find("\"source_state\":\"no_answer\"") != std::string::npos; }, 8000));
+#endif
+  std::this_thread::sleep_for(std::chrono::seconds(4));  // several attempts while it is closed
+  // Started again on the same port.
+  fc.port = static_cast<uint16_t>(opt.port);
+  for (int i = 0; i < 50 && !fake; ++i) {
+    auto f = std::make_unique<testing::FakeSdrconnect>(fc);
+    if (f->start(nullptr)) fake = std::move(f);
+    else std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  CHECK(fake != nullptr);
+  if (fake) {
+    CHECK(waitUntil([&] { return fake->pairsSent(0) > 100000; }, 15000));
+    CHECK(waitUntil([&] { return state().find("\"source_state\":\"connected\"") != std::string::npos; }, 8000));
+  }
+  stop = true;
+  t.join();
+  app.stop();
+  if (fake) fake->stop();
 }
 
 // SDRconnect_headless with no radio open: connected, no IQ. The program
@@ -396,22 +598,21 @@ TEST(app_serves_markers_tasks_and_records) {
   feed(20, 8450000);
   ws.sendText("{\"cmd\":\"record\",\"rx\":0,\"task\":\"dsc\",\"seconds\":5}");
   CHECK(contains(nextOfType(ws, "result"), "already_recording"));
-  feed(20, 8460000);  // retuned during the recording: a new capture
-  feed(20, 8460000);  // 6 s fed: the 5 s are full
+  feed(20, 8460000);  // retuned during the recording: it ends (one centre frequency)
   std::string last;
   for (int i = 0; i < 40 && !contains(last, "\"active\":false"); ++i) last = nextOfType(ws, "recording");
-  CHECK(contains(last, "\"ended\":\"done\"") && contains(last, "\"task\":\"stanag4285\""));
+  CHECK(contains(last, "\"ended\":\"retuned\"") && contains(last, "\"task\":\"stanag4285\""));
   std::string meta, data;
   for (const auto& f : fs::directory_iterator(dir / "rec")) {
     if (f.path().extension() == ".sigmf-meta") meta = f.path().u8string();
     if (f.path().extension() == ".sigmf-data") data = f.path().u8string();
   }
   CHECK(contains(meta, "_stanag4285_8453.0kHz.sigmf-meta"));
-  CHECK(!data.empty() && fs::file_size(data) == 4u * 5 * 62500);
+  CHECK(!data.empty() && fs::file_size(data) == 4u * 20 * 6250);  // the 2 s before the retune
   SigmfReader rd;
   CHECK(rd.open(meta, &err));
-  CHECK(rd.sampleRate() == rate && rd.captures().size() == 2 && contains(rd.description(), "task: stanag4285"));
-  if (rd.captures().size() == 2) CHECK(rd.captures()[0].centerHz == 8450000 && rd.captures()[1].centerHz == 8460000);
+  CHECK(rd.sampleRate() == rate && rd.captures().size() == 1 && contains(rd.description(), "task: stanag4285"));
+  if (rd.captures().size() == 1) CHECK(rd.captures()[0].centerHz == 8450000);
   rd.close();
   tasks = httpGet(port, "/api/tasks");
   CHECK(contains(task("stanag4285"), "\"have\":1") && contains(task("dsc"), "\"have\":0"));
@@ -585,5 +786,160 @@ TEST(app_saves_windows_and_marker_decoders) {
   CHECK(contains(httpGet(port, "/api/my_markers"), "\"decoder\":\"CW\""));
   ws.shutdown();
   app.stop();
+  std::filesystem::remove_all(dir, ec);
+}
+
+// The window's close view: the latest seconds at the detector's resolution,
+// for the part of the band asked for, while a window is open.
+TEST(app_page_has_every_theme_whole) {
+  // Each look of the window has its colours, the same ones, its names in both
+  // languages, colours for the waterfall, and is known before the first paint.
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "test", nullptr));
+  const std::string page = httpGet(app.httpPort(), "/");
+  auto count = [&](const std::string& what) {
+    int n = 0;
+    for (std::size_t at = 0; (at = page.find(what, at)) != std::string::npos; at += what.size()) ++n;
+    return n;
+  };
+  auto varsOf = [&](const std::string& theme) {
+    std::set<std::string> v;
+    const std::size_t a = page.find("[data-theme=\"" + theme + "\"] {"), z = a == std::string::npos ? a : page.find("\n}", a);
+    if (z == std::string::npos) return v;
+    for (std::size_t at = a; (at = page.find("--", at)) < z;) {
+      const std::size_t end = page.find(':', at);
+      v.insert(page.substr(at, end - at));
+      at = end;
+    }
+    return v;
+  };
+  const std::set<std::string> all = varsOf("light");
+  CHECK(all.size() >= 25 && all.count("--panel") && all.count("--cursor"));
+  const std::size_t first = page.find("<script>"), style = page.find("<style>");
+  CHECK(first != std::string::npos && first < style);
+  const std::string early = page.substr(first, style - first);
+  for (const char* t : {"light", "paper", "dark", "black", "amber", "green", "red"}) {
+    const std::string name = t;
+    CHECK(varsOf(name) == all);
+    CHECK(contains(early, "\"" + name + "\""));
+    CHECK(count(" th_" + name + ":") == 2 && count("thn_" + name + ":") == 2);
+    CHECK(contains(page, name + ": \"") && count("wf_" + name + ":") == (name == "amber" || name == "green" || name == "red" ? 2 : 0));
+  }
+  for (const char* w : {"classic", "soft", "grey", "amber", "green", "red"}) CHECK(contains(page, std::string("  ") + w + ": [[0, ["));
+}
+
+TEST(app_serves_the_close_view) {
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "test", nullptr));
+  const uint16_t port = app.httpPort();
+  app.setReceiver(0, "Playback", false);
+  WebSocket ws;
+  CHECK(ws.connect("127.0.0.1", port, "/ws", 2000, nullptr));
+  CHECK(!nextOfType(ws, "status").empty());
+  testing::IqScene sc(62500, 4);
+  sc.addCarrier(5000, 0.01, 0, 4);
+  sc.addNoiseInBand(-70, 2500, 4);
+  const auto iq = sc.render();
+  for (std::size_t i = 0; i + 3125 <= iq.size() / 2; i += 3125) {
+    IqInput in;
+    in.iq.assign(iq.begin() + static_cast<std::ptrdiff_t>(2 * i), iq.begin() + static_cast<std::ptrdiff_t>(2 * (i + 3125)));
+    in.sampleRate = 62500;
+    in.centreHz = 7000000;
+    in.utc = 1700000000 + static_cast<double>(i) / 62500;
+    app.feed(0, std::move(in));
+  }
+  app.drain();
+  const std::string got = httpGet(port, "/api/zoom?rx=0&lo=7004000&hi=7006000&since=0");
+  const std::size_t at = got.find("ZM01");
+  CHECK(contains(got, "200 OK") && at != std::string::npos);
+  if (at != std::string::npos && got.size() > at + 24) {
+    const int bins = static_cast<uint8_t>(got[at + 4]) | static_cast<uint8_t>(got[at + 5]) << 8, rows = static_cast<uint8_t>(got[at + 6]) | static_cast<uint8_t>(got[at + 7]) << 8;
+    std::printf("    %d rows of %d points\n", rows, bins);
+    CHECK(bins > 100 && bins < 300 && rows >= 10);
+    CHECK(got.size() - at == 24 + static_cast<std::size_t>(rows) * (8 + static_cast<std::size_t>(bins)));
+    // The carrier in the middle, far above the noise.
+    const std::size_t row = at + 24 + 8;
+    int strongest = 0;
+    for (int b = 0; b < bins; ++b)
+      if (static_cast<uint8_t>(got[row + static_cast<std::size_t>(b)]) > static_cast<uint8_t>(got[row + static_cast<std::size_t>(strongest)])) strongest = b;
+    CHECK(std::abs(2 * strongest - bins) <= 4);
+  }
+  CHECK(contains(httpGet(port, "/api/zoom?rx=7"), "404"));
+  ws.shutdown();
+  app.stop();
+}
+
+// The user's locks: saved in the frequency folder (locks.json), listed with
+// the decoders a lock can have and their usual band, values checked; edited
+// to another station, the speed learnt for the last one goes; and kept for
+// the next run (another program reads the same folder).
+TEST(app_saves_locks) {
+  const auto dir = std::filesystem::temp_directory_path() / "hfc_test_locks";
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  std::string id;
+  {
+    ClassifierApp app;
+    ClassifierApp::Config cfg;
+    cfg.dbPath = ":memory:";
+    cfg.httpPort = 0;
+    app.setFrequencyReload([] { return std::make_shared<FrequencyList>(); }, dir.u8string());
+    CHECK(app.start(cfg, "test", nullptr));
+    const uint16_t port = app.httpPort();
+    WebSocket ws;
+    CHECK(ws.connect("127.0.0.1", port, "/ws", 2000, nullptr));
+    auto result = [&](const std::string& cmd) {
+      ws.sendText(cmd);
+      return nextOfType(ws, "result");
+    };
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"hz\":\"5066008\",\"decoder\":\"CW\",\"label\":\"groups\"}"), "\"ok\":true"));
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"hz\":\"7040000\",\"decoder\":\"RTTY 50/85\",\"width_hz\":\"150\"}"), "\"ok\":true"));
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"hz\":\"7100000\",\"decoder\":\"Voice\"}"), "unknown_decoder"));
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"hz\":\"7100000\",\"decoder\":\"CW\",\"width_hz\":\"5\"}"), "bad_width"));
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"hz\":\"1\",\"decoder\":\"CW\"}"), "bad_frequency"));
+    const std::string list = httpGet(port, "/api/locks");
+    CHECK(contains(list, "\"hz\":5066008,\"width_hz\":0,\"decoder\":\"CW\",\"label\":\"groups\""));
+    CHECK(contains(list, "\"decoder\":\"RTTY 50/85\""));
+    CHECK(contains(list, "{\"name\":\"CW\",\"width\":300}") && !contains(list, "{\"name\":\"Voice\"") && contains(list, "\"can_save\":true"));
+    const std::size_t at = list.find("\"id\":\"") + 6;
+    id = list.substr(at, list.find('"', at) - at);
+    // Its speed, as a lock's Morse decoder reports it (once a change of 1.5 WPM).
+    {
+      std::ofstream out(dir / "locks.json");
+      out << "{\"locks\":[{\"id\":\"" << id << "\",\"hz\":5066008,\"width_hz\":0,\"decoder\":\"CW\",\"label\":\"groups\",\"added\":\"\",\"cw_wpm\":20.5}]}";
+    }
+    CHECK(contains(httpGet(port, "/api/locks"), "\"cw_wpm\":20.5"));
+    // Moved a little: the same station, its speed kept; to another, not.
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"id\":\"" + id + "\",\"hz\":\"5066030\",\"decoder\":\"CW\"}"), "\"ok\":true"));
+    CHECK(contains(httpGet(port, "/api/locks"), "\"hz\":5066030,\"width_hz\":0,\"decoder\":\"CW\",\"label\":\"\",\"added\":\"\",\"cw_wpm\":20.5"));
+    CHECK(contains(result("{\"cmd\":\"lock_save\",\"id\":\"" + id + "\",\"hz\":\"5068000\",\"decoder\":\"CW\"}"), "\"ok\":true"));
+    CHECK(contains(httpGet(port, "/api/locks"), "\"hz\":5068000,\"width_hz\":0,\"decoder\":\"CW\",\"label\":\"\",\"added\":\"\",\"cw_wpm\":0.0"));
+    CHECK(contains(result("{\"cmd\":\"lock_delete\",\"id\":\"nope\"}"), "no_such_lock"));
+    ws.shutdown();
+    app.stop();
+  }
+  // The next run has it.
+  ClassifierApp next;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  next.setFrequencyReload([] { return std::make_shared<FrequencyList>(); }, dir.u8string());
+  CHECK(next.start(cfg, "test", nullptr));
+  const uint16_t port = next.httpPort();
+  CHECK(contains(httpGet(port, "/api/locks"), "\"id\":\"" + id + "\",\"hz\":5068000"));
+  WebSocket ws;
+  CHECK(ws.connect("127.0.0.1", port, "/ws", 2000, nullptr));
+  ws.sendText("{\"cmd\":\"lock_delete\",\"id\":\"" + id + "\"}");
+  CHECK(contains(nextOfType(ws, "result"), "\"ok\":true"));
+  CHECK(!contains(httpGet(port, "/api/locks"), "5068000"));
+  ws.shutdown();
+  next.stop();
   std::filesystem::remove_all(dir, ec);
 }

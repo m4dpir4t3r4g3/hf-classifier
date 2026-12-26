@@ -20,6 +20,8 @@ namespace hfc {
 namespace {
 
 constexpr std::size_t kMaxLogBytes = 2u << 20;
+// A dump goes in whole or not at all (a cut one is no use).
+constexpr std::uintmax_t kMaxDumpBytes = 32u << 20;
 
 const char* kReadme =
     "HF Classifier diagnostic report\r\n"
@@ -36,8 +38,13 @@ const char* kReadme =
     "                   (as sdrc_probe makes them), or why they were not made\r\n"
     "  probe.txt        those measurements as text\r\n"
     "  settings.json    the settings file\r\n"
+    "  decode_windows.json, my_markers.json, locks.json   your frequency windows,\r\n"
+    "                   markers and locks\r\n"
     "  *.log            the program's messages (this run and the one before) and those\r\n"
     "                   of SDRconnect_headless, if the program started it (the last 2 MB)\r\n"
+    "  crash-*.dmp      if the program has crashed: the newest crash dump (its memory\r\n"
+    "                   then, to find where in the program it went wrong), and\r\n"
+    "  crash-*.txt      the newest crash's description (which program, when, where)\r\n"
     "\r\n"
     "Not inside: recordings, pictures, or the log of received signals.\r\n"
     "The file paths in it can contain your Windows user name. Open the files and\r\n"
@@ -61,9 +68,14 @@ const char* kReadmeBg = u8R"(
                    или защо не са направени
   probe.txt        тези измервания като текст
   settings.json    файлът с настройките
+  decode_windows.json, my_markers.json, locks.json   вашите честотни
+                   прозорци, маркери и заключени честоти
   *.log            съобщенията на програмата (от това и от предишното стартиране)
                    и на SDRconnect_headless, ако програмата го е стартирала
                    (последните 2 MB)
+  crash-*.dmp      ако програмата е спирала аварийно: последният файл с паметта ѝ
+                   в този момент (за да се намери къде в програмата е грешката) и
+  crash-*.txt      описанието на последното аварийно спиране (коя програма, кога, къде)
 
 Не съдържа: записи, картини или дневника на приетите сигнали.
 Пътищата до файловете в него може да съдържат потребителското ви име в Windows.
@@ -222,6 +234,12 @@ std::string writeDiagnosticReport(const DiagnosticInputs& in, std::string* error
       continue;
     }
     if (path.empty() || !fileExists(path)) continue;
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".dmp") == 0) {
+      std::error_code ec;
+      const std::uintmax_t size = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+      if (!ec && size <= kMaxDumpBytes) entries.push_back({name, fileTail(path, static_cast<std::size_t>(kMaxDumpBytes))});
+      continue;
+    }
     entries.push_back({name, fileTail(path, kMaxLogBytes)});
   }
   std::error_code ec;

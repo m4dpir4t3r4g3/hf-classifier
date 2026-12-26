@@ -330,8 +330,15 @@ bool WebSocket::fail(uint16_t code, const std::string& why, std::string* error) 
   return false;
 }
 
+void WebSocket::setKeepalive(double pingSeconds, double deadSeconds) {
+  pingSeconds_ = pingSeconds;
+  deadSeconds_ = deadSeconds;
+}
+
 bool WebSocket::receive(WsMessage& msg, std::string* error) {
   std::vector<uint8_t> buf(1 << 16);
+  using Clock = std::chrono::steady_clock;
+  auto lastRx = Clock::now(), lastPing = Clock::now();
   for (;;) {
     WsFrame f;
     std::string err;
@@ -342,12 +349,32 @@ bool WebSocket::receive(WsMessage& msg, std::string* error) {
         if (error) *error = "connection closed";
         return false;
       }
-      const long n = sock_.recvSome(buf.data(), buf.size());
+      // With the keepalive on, data is waited for a second at a time.
+      const long n = deadSeconds_ > 0 && sock_.waitReadable(1000) == 0 ? -2 : sock_.recvSome(buf.data(), buf.size());
+      if (n == -2 && deadSeconds_ > 0) {
+        // Nothing for a second (the keepalive's timeout): ping when quiet,
+        // give up when silent too long.
+        const auto now = Clock::now();
+        const double quiet = std::chrono::duration<double>(now - lastRx).count();
+        if (quiet >= deadSeconds_) {
+          if (error) *error = "no data from the server for " + std::to_string(static_cast<int>(quiet)) + " s";
+          open_ = false;
+          return false;
+        }
+        if (pingSeconds_ > 0 && quiet >= pingSeconds_ &&
+            std::chrono::duration<double>(now - lastPing).count() >= pingSeconds_) {
+          lastPing = now;
+          ++pings_;
+          sendFrame(WsOpcode::Ping, "hfc", 3);
+        }
+        continue;
+      }
       if (n <= 0) {
         if (error) *error = n == 0 ? "connection closed by the peer" : "connection failed";
         open_ = false;
         return false;
       }
+      lastRx = Clock::now();
       decoder_.feed(buf.data(), static_cast<std::size_t>(n));
       continue;
     }
@@ -358,9 +385,10 @@ bool WebSocket::receive(WsMessage& msg, std::string* error) {
                   error);
     switch (f.opcode) {
       case WsOpcode::Ping:
-        sendFrame(WsOpcode::Pong, f.payload.data(), f.payload.size());
+        if (answerPings_) sendFrame(WsOpcode::Pong, f.payload.data(), f.payload.size());
         break;
       case WsOpcode::Pong:
+        ++pongs_;
         break;
       case WsOpcode::Close: {
         if (f.payload.size() == 1) return fail(1002, "protocol error: close frame of 1 byte", error);

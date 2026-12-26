@@ -467,6 +467,186 @@ runs), a right mode came first in the consistent list, with its frame agreeing, 
 49 samples: STANAG 4285 7 of 7, 4529 5 of 5, 4539 1 of 5, MIL-STD-188-110 serial 18 of 20, 4415
 2 of 2, 110A-MOD 7 of 7, CIS BPSK 1200 1 of 3. On 2026-11-07, before the frame, for none.
 
+### 3.8 Wide signals and framed modems on whole-band recordings (2026-12-14)
+
+**Why:** on the evening of 2026-12-11 a user's list of Morse stations filled with close
+frequencies that were no stations. One signal, 7796.8 to 7818.2 kHz, had come out as 850
+emissions in half an hour.
+
+**How I measured:** `tools/hfc_wide.cpp`, the program's own finder (`core/src/wide_signal.cpp`),
+on all 183 recordings of whole bands made from 2026-11-16 to 2026-12-14 (62.5 to 250 kS/s, 1 to
+10 minutes each, one receiver in south-eastern Europe). What each 2 kHz of the band has in common
+with itself 8 to 122 ms before, averaged over 2 s, gives the period; the band's slices folded
+over it give the kind. The truth is not known independently: a signal was believed where the
+period, the order of the slices and the power agreed, and spectrograms of the first ones were
+looked at. Periods are good to about 0.02 ms.
+
+| What repeats | What it is | Found |
+|---|---|---|
+| The same pulse or sweep, a little later in each slice | Over-the-horizon radar | 167 times in 60 recordings, 3.2 to 19.8 MHz |
+| Every symbol's end is its beginning: 21.33 ms, every 26.67 ms | DRM, robustness mode B | 11 times in 3 recordings (7865-7875, 7895-7904, 9715-9725, 9775-9785 kHz) |
+| The same 13 to 18 ms of every 40.00 ms, at one moment in all slices, at constant power | A wideband data modem, 21 kHz wide | the signal above, in the automatic recordings of 12 kHz |
+| Nothing: flat, steady, sharp edges | Not named; on 4500-4524 kHz beside 4G ALE | 9 times in 4 recordings |
+
+The radars, by how often they repeat (a station can appear several times):
+
+| A second | How | Times | Width, median | On the air, median |
+|---|---|---|---|---|
+| 40 | pulses, up 44, down 25 | 69 | 10 to 13 kHz (up to 56) | 10 to 15 s, some all the time |
+| 50 | sweeps up without a pause | 31 | 12 kHz | 10 s |
+| 66.67 | the same | 21 | 11 kHz | 8 s |
+| 10 | pulses down | 12 | 12 kHz | 16 s |
+| 41.67, 47.62, 31.25, 52.08, 62.5 | sweeps up without a pause | 30 | 8 to 14 kHz | 4 to 10 s |
+| 25, 20 | the same | 2 | 13 and 40 kHz | |
+
+The ones of 31 to 67 sweeps a second are one way of working: some 10 kHz wide, on a
+frequency for 4 to 10 s, then gone. 40.00 ms with a third to a half of it known symbols fits
+the wideband waveforms of MIL-STD-188-110D's Appendix D at low rates; that was not verified.
+
+**Serial modems repeat after their frame, idle or sending.** In a band of 1 to 3.6 kHz, with no
+bin counted more than the usual one, STANAG 4285 repeats after 106.67 ms four times as strongly
+as after any other time, 3 dB over the noise; the two modems below six times. By that 710
+stretches in 117 recordings were found, the same frequencies again and again:
+
+| Frame | Stretches | What it is |
+|---|---|---|
+| 106.67 ms | 448 | STANAG 4285 (most of them recognised by its known symbols too) |
+| 66.67 ms | 205 | MIL-STD-188-110A |
+| 93.33 ms | 38 | **Not identified.** PSK at 1500 Bd, about 1.7 kHz wide: 140 symbols, the first 30 (20 ms) the same in every frame; the frame is 93.333 ms within 0.004. Between messages a pattern of lines 80 Hz apart, which the program read as Morse. On 4232.5, 6418, 6446, 8314 and 8588.5 kHz for hours (November and December), and now and then on channels where 110A is heard (4081.5, 4154, 6620, 10324 kHz) |
+| 120.00 ms | 14 | 288 symbols at 2400 Bd: MIL-STD-188-110D Appendix D in 3 kHz, by its length (6607.5 kHz and others) |
+| 119.58 ms | 5 | STANAG 4539 (7837 kHz) |
+
+**Where the noise is measured.** The noise floor is measured on the bins no wide signal takes.
+On the program's own recordings (12 kS/s, 10 kHz recorded) that left, beside two modems, little
+more than the recording's empty edges, 50 dB under the noise; the estimate (the 30th percentile
+plus its distance from the 10th) then came out tens of dB too high, and the modems vanished
+under it after 26 s. The empty edges are left out now. Checked on 76 broad emissions under
+-3 dB in the whole-band recordings: the program's mean SNR agreed within 2 dB with one measured
+from the samples (the band's median over the 10th percentile within 20 kHz), but for a few in a
+crowded band, where the samples' estimate itself is unsure; these modems really are 3 to 6 dB
+under the noise.
+
+**Its decoders.** A modem's recognisers (by its known symbols) sum their evidence over the
+whole session. Where a net's stations take turns, each with its own frame timing, or a sender's
+symbol clock is a little off, the sum blurs; a session that starts over afresh recognised a
+MIL-STD-188-110A on a user's recording that its first session, 76 s long, never did. A sum that
+forgets (over some 10 s) would be the better fix; not made yet.
+
+**Limits.** One receiver, one site, five weeks; a radar over another one, or a modem under a
+radar, is often missed; the width of a radar is what stood out of the noise there.
+
+### 3.9 Weak Morse (2026-12-14)
+
+A station on 5066.008 kHz (2026-12-14 06:17 to 06:20 UTC), about 7 dB under the noise in 2500 Hz
+and fading within a second, was not read at all. Measured on it and on others:
+
+| Station | From mark to mark its phase goes on (1: exactly, 0: not) |
+|---|---|
+| 5066.008 kHz, the weak one, 150 and 92 pairs of marks | 0.92, 0.96 |
+| 5056.008 kHz, strong | 0.99 |
+| 8345.014 kHz, strong | 0.97 |
+| 5066.008 kHz, a strong one answering | 0.78 |
+
+So the carrier can be followed from mark to mark, also by a receiver that must decide before it
+knows the text. On synthetic letter groups (`hfc_cw --weak`: Rayleigh and Rician fading, Doppler
+spread 0.1 to 1 Hz, 14 to 28 WPM, -12 to 0 dB in 2500 Hz), characters wrong:
+
+| | by strength alone (0.7.0) | the carrier followed | and the speed by the best fit | and whole letters weighed right |
+|---|---|---|---|---|
+| speed given | 53 % | 48 % | | 33 % |
+| speed not given | 60 % | | | 35 % |
+
+(The last column: a constant for the many lengths a piece can have; without following the carrier
+it is worth 5 points, with it 15.) A frame's evidence was right long before the text was: the
+search preferred one dash to three dots in a fade.
+
+**Is it Morse at all?** The likelihood of the keying as Morse against that of random bits of one
+length, or of any lengths, whichever is more, in natural logarithms a mark (13 to 125 s each):
+
+| Morse | | Not Morse, but tried as such | |
+|---|---|---|---|
+| the weak station, three stretches | 0.29, 0.32, 0.39 | data signals and FSK tones (5) | -0.14 to -0.03 |
+| six strong ones (11 to 40 WPM) | 0.28 to 0.51 | a modem's lines, 93.33 ms (2) | 0.01, 0.19 |
+| two weak ones first read now (3215, 4244 kHz) | 0.36, 0.50 | noise and fading carriers (4) | 0.01 to 0.15 |
+
+The program shows text from 0.23 up, whatever it says.
+
+**The weak station sends letter groups with Cyrillic letters** (Sha ----, Che ---., Ya .-.-), at 20
+WPM. Nothing of its content was attempted. A Russian conversation in Morse is on the recording of
+2026-11-17 13:17 UTC, 7037.0 kHz: such letters are ordinary traffic there.
+
+### 3.10 Voices, telegraphs, and what one strong signal makes of itself (2026-12-17)
+
+**Voices by their dial.** A voiced sound has its power at whole multiples of the pitch, above the
+(suppressed) carrier in USB, below it in LSB. At one moment the spacing gives the pitch and not the
+dial: carrier and carrier plus one pitch fit alike. But the pitch moves, and only the right dial
+fits at every pitch. `core/src/voice_finder.cpp` adds up, for every 15 Hz of the band and some 50
+pitches, 15 times a second, which dials stand out, and judges them once a second (the dial that
+fits whatever the pitch, its sounds stronger low down, its two best dials holding 38 % or more of
+all that fits nearby).
+
+On 306 recordings (`tools/hfc_voice.cpp`), outside the broadcast bands: 90 stations in 41 of them.
+80 are within 45 Hz of a multiple of 500 Hz, of the receiver's own scale, where chance would put 16.
+Of 55 in the amateur bands 53 are on the sideband used there; of the other two one is a USB station
+on 3510.0 kHz with its carrier 24 dB below the voice's peaks. By the carrier: 74 J3E, 12 R3E, 2 H3E
+(6617.0 kHz), 2 AM. Before, the voices on the busiest of them (3651 to 3776 kHz, 16 December) were
+32 pieces "sideband not clear"; now 12 stations, LSB, their dials within 15 Hz of x.200 kHz. Costs 2
+to 5 % of a core at 125 kS/s.
+
+Limits: synthesis and one receiver's recordings; 10 to 40 s of speech are needed; broadcast music
+fits many dials, and on the broadcast bands sidebands are still taken for stations of their own.
+
+**The receiver's scale.** At 14:41 UTC on 16 December 4010.0 kHz was read 6 Hz high. From 15:13 on
+everything is high by 98 Hz per MHz less 162 Hz: 4010.0 kHz by 232 Hz, 5195 by 350, RAF Volmet's
+5450.0 by 372, two Morse stations that were on 6451.51 and 6494.51 kHz on 11 December by 460, and
+every voice on 80 m is on x.200 kHz. (A Morse lock on 6494.5 kHz, 150 Hz either side, could not hear
+its station that afternoon.) That is what SDRconnect's frequency correction,
+set some 98 ppm off, would do with an intermediate frequency of about 1.62 MHz; not verified on the
+receiver.
+
+**Telegraphs (F1B).** Two lines, each on when the other is off, changing at the moments of a grid
+(`core/src/telegraph.cpp`). On the recordings of 16 December:
+
+| kHz (as received) | Rate, shift | |
+|---|---|---|
+| 4108.5 / 4108.75 | 36 Bd, 200 Hz | its 7-bit words have four ones: T-600's code; idles and sends |
+| 5443.87 | 36 Bd, 200 Hz | idling all the time: 36.1 changes a second, counted separately |
+| 5232.35 | 50 Bd, 200 Hz | idles 20 s, then sends |
+| 5450.87 | 50 Bd, 125 Hz | the same |
+| 6465.97 | 50 Bd, 200 Hz | the same |
+| 4143.22 | 100 Bd, 200 Hz | 54 s |
+
+0.8.0 had called five of them a time signal (36 and 50 changes a second fall on the same moments of
+every second), and speech beside the 50 Bd ones DRM: the 20 ms of their bits are the length of mode
+C's symbols, 14.66 ms of useful part and 5.33 ms of guard interval. The two false time signals left
+(7730.4 and 7737.2 kHz) were carriers under a radar of ten sweeps a second; RWM's ten pulses a second
+have one, on the second, twice as long as the others.
+
+**2G ALE, whole.** A weak call came out as eight emissions, a tone each, begun at different moments,
+and none had a decoder for ALE. Given the channel (`dial + 1625 Hz`), the same decoder reads most of
+them: on 22 recordings with calls (November 17 to December 16) 76 frames instead of 40, stations
+heard for the first time among them (TWAS FC1FEM1 on 14567 kHz, TO 68001 TIS 663603 on 6806, TIS B03
+on 6441, TWAS HB6 on 4143, TWAS 154001 on 4025). What is found by the teeth's shape alone sits on
+round dials (within 40 Hz of a multiple of 500 Hz of the receiver's scale, but for a net on 4150.4).
+
+**Shadows.** A modem 50 dB over the noise (5248.4 kHz) came out as some 50 emissions: its skirts
+repeat after the same frame, and so do copies of it every 13.8 kHz either side, 45 dB and more
+below it, that the receiver makes. A skirt turns by the same phase in a frame as the modem does; a
+copy, moved by the right amount, agrees with it bin by bin, block after block.
+
+**Hum.** Carriers on 4010.0 and 4039.1 kHz have lines every 100 Hz (some every 50) up to 600 Hz
+either side, 20 to 30 dB below them, that fade one by one.
+
+**Fades.** A station's decoder reads on where its spectrum no longer shows it. On 6451.97 kHz the
+detector saw a weather report for 224 of 360 s; its decoder, fed all of it, read nearly every word.
+What the last 12 s add to the decoder's evidence tells a station being read (5 to 35) from a pause
+or noise (under 5, mostly 0), so an emission now lasts while its decoder reads.
+
+**Word spaces.** Many a sender's are four to five and a half units long, not seven; the decoder's
+model never took those for spaces (seen on the air as "VVVUCTA5UCTA5UCTA5DERMPRMPQSA?K"). The spaces
+of one sender are of two lengths all the same; from synthetic keying with words 4 to 6 units apart
+every word now comes out whole, where none did up to 5.5.
+
 ---
 
 ## 4. Proposed architecture and stack

@@ -72,6 +72,8 @@ TEST(settings_round_trip_and_validation) {
   CHECK(loadSettings(path, s, &err));  // no file: the defaults
   CHECK(s == Settings());
   s.language = "bg";
+  s.theme = "amber";
+  s.waterfallColors = "soft";
   s.sdrHost = "192.168.1.20";
   s.sdrPort = 5455;
   s.tuner = "both";
@@ -86,6 +88,8 @@ TEST(settings_round_trip_and_validation) {
   s.giveUpSeconds = 45;
   s.minSnrDb = 6;
   s.disabledDecoders = {"PSK", "FT8", "4:3 code"};
+  s.logKeepDays = 30;
+  s.logMaxMegabytes = 500;
   CHECK(saveSettings(path, s, &err));
   Settings t;
   CHECK(loadSettings(path, t, &err));
@@ -99,6 +103,12 @@ TEST(settings_round_trip_and_validation) {
   CHECK(!applySettingsFields({{"sdr_host", "-x", true}}, u, &code) && code == "bad_host");
   CHECK(!applySettingsFields({{"sdr_host", "a b", true}}, u, &code) && code == "bad_host");
   CHECK(!applySettingsFields({{"language", "de", true}}, u, &code) && code == "bad_language");
+  // The window's colours: a plain name (which there are, the window knows), or none.
+  CHECK(!applySettingsFields({{"theme", "dark\"><script>", true}}, u, &code) && code == "bad_theme" && u.theme == "amber");
+  CHECK(!applySettingsFields({{"waterfall_colors", std::string(40, 'a'), true}}, u, &code) && code == "bad_theme");
+  CHECK(!u.onlyLooksDiffer(s));
+  CHECK(applySettingsFields({{"theme", "", true}, {"waterfall_colors", "red", true}}, u, &code) && u.theme.empty() && u.waterfallColors == "red");
+  CHECK(contains(settingsJson(u), "\"theme\":\"\"") && contains(settingsJson(u), "\"waterfall_colors\":\"red\"") && u.onlyLooksDiffer(s));
   // Where the processing goes: values checked, families comma-separated.
   CHECK(!applySettingsFields({{"give_up_seconds", "-1", false}}, u, &code) && code == "bad_give_up");
   CHECK(!applySettingsFields({{"min_snr_db", "99", false}}, u, &code) && code == "bad_snr");
@@ -106,6 +116,10 @@ TEST(settings_round_trip_and_validation) {
   CHECK(u.disabledDecoders == std::vector<std::string>({"CW", "RTTY"}) && u.measureUnknown);
   CHECK(contains(settingsJson(u), "\"disabled_decoders\":\"CW,RTTY\"") && contains(settingsJson(u), "\"give_up_seconds\":45"));
   CHECK(!applySettingsFields({{"dual_serial", "1806;rm", true}}, u, &code) && code == "bad_serial");
+  // The log: days 0 or more, megabytes 0 (no limit) or 50 at least.
+  CHECK(!applySettingsFields({{"log_max_mb", "10", false}}, u, &code) && code == "bad_log_number");
+  CHECK(!applySettingsFields({{"log_keep_days", "-1", false}}, u, &code) && code == "bad_log_number");
+  CHECK(contains(settingsJson(u), "\"log_keep_days\":30") && contains(settingsJson(u), "\"log_max_mb\":500"));
   // Unknown keys (the command's own, a newer version's) are ignored.
   CHECK(applySettingsFields({{"cmd", "settings", true}, {"tuner", "2", true}, {"future", "x", true}}, u, &code));
   CHECK(u.tuner == "2");
@@ -147,6 +161,18 @@ TEST(command_line_overrides_settings) {
   RunOptions d2;
   CHECK(parseCommandLine({"--demo", "--http", "9000", "--db", "x.db"}, d2, &err, &help) && d2.settings.httpPort == 9000 &&
         d2.dbPath == "x.db");
+  // --settings is read first wherever it stands: options before it still
+  // override the file (a missing file gives the defaults, port 8073).
+  RunOptions s;
+  CHECK(parseCommandLine({"--http", "0", "--no-headless", "--open", "--settings", "hfc_test_no_such_settings.json",
+                          "--tuner", "2"},
+                         s, &err, &help));
+  CHECK(s.settings.httpPort == 0 && !s.settings.startHeadless && s.openWindow && s.settings.tuner == "2");
+  CHECK(s.settingsPath == "hfc_test_no_such_settings.json");
+  RunOptions s2;
+  CHECK(parseCommandLine({"--settings", "hfc_test_no_such_settings.json"}, s2, &err, &help) && !s2.openWindow &&
+        s2.settings.httpPort == 8073);
+  CHECK(!parseCommandLine({"--http", "0", "--settings"}, s2, &err, &help));
 }
 
 TEST(source_reports_when_nothing_answers) {
@@ -219,6 +245,12 @@ TEST(settings_dialog_commands_reach_the_runner) {
   // This run's own options (here, as if from its command line: any free
   // port, no headless start) are not saved with the change.
   CHECK(contains(readAll(path), "\"http_port\": 8073") && contains(readAll(path), "\"start_headless\": true"));
+  // The colours chosen in the window: kept, and told to every window.
+  ws.sendText("{\"cmd\":\"settings\",\"theme\":\"dark\",\"waterfall_colors\":\"soft\"}");
+  bool told = false;
+  for (int i = 0; i < 10 && !told; ++i) told = contains(nextOfType(ws, "status"), "\"theme\":\"dark\"");
+  CHECK(told && contains(nextOfType(ws, "result"), "\"ok\":true"));
+  CHECK(contains(readAll(path), "\"theme\": \"dark\"") && contains(readAll(path), "\"waterfall_colors\": \"soft\""));
   // A bad one: refused with a code the UI words, nothing saved.
   ws.sendText("{\"cmd\":\"settings\",\"sdr_port\":\"99999\"}");
   const std::string r = nextOfType(ws, "result");

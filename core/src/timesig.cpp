@@ -113,6 +113,61 @@ struct TimeSignalDecoder::Impl {
     return var > 0 ? pv / var : 0;
   }
 
+  // Of ten pulses a second, RWM's on the second is twice as long as the others;
+  // those a radar of ten sweeps a second makes on a carrier are all alike.
+  static bool longerOnce(const std::vector<double>& p) {
+    const double least = *std::min_element(p.begin(), p.end());
+    std::vector<double> best;
+    double most = -1;
+    for (int at = 0; at < kRate / 10; ++at) {
+      std::vector<double> e(10, 0.0);
+      double all = 0;
+      for (int k = 0; k < 10; ++k)
+        for (int i = 0; i < 6; ++i) e[static_cast<std::size_t>(k)] += p[static_cast<std::size_t>((at + k * kRate / 10 + i) % kRate)] - least;
+      for (double v : e) all += v;
+      if (all > most) most = all, best = e;
+    }
+    std::sort(best.begin(), best.end());
+    return best[9] > 1.4 * best[4] && best[8] < 1.2 * best[4];
+  }
+
+  // Whether what repeats every second does so more often than that: a
+  // telegraph that idles (its two tones in turn, 36 or 50 times a second),
+  // whose every keying falls on the same moments of each second. Its folded
+  // second is the same a fraction of a second on; that of second pulses, one
+  // mark in the second, is not. (RWM's is: for some minutes of the hour it
+  // sends ten pulses a second, and no telegraph repeats in a tenth.)
+  bool oftener(const std::vector<float>& env, uint64_t from) const {
+    std::vector<double> p(kRate, 0.0);
+    for (uint64_t i = from; i < end(); ++i) p[static_cast<std::size_t>(i % kRate)] += env[static_cast<std::size_t>(i - base)];
+    double mean = 0, all = 0;
+    for (double v : p) mean += v / kRate;
+    for (double& v : p) v -= mean, all += v * v;
+    if (all <= 0) return false;
+    auto same = [&](int shift) {
+      double s = 0;
+      for (int i = 0; i < kRate; ++i) s += p[static_cast<std::size_t>(i)] * p[static_cast<std::size_t>((i + shift) % kRate)];
+      return s / all;
+    };
+    bool sooner = false;
+    for (int shift = 2; shift < kRate / 10; ++shift) sooner = sooner || same(shift) > 0.6;
+    if (same(kRate / 10) > 0.6 && same(kRate / 5) > 0.6 && !sooner) return !longerOnce(p);
+    double most = -1;
+    for (int shift = 4; shift <= kRate / 2; ++shift) {
+      const double s = same(shift) * all;
+      // (A mark longer than the shift is the same as itself beside it: only
+      // what comes back after it was gone counts.)
+      double least = 1e300;
+      for (int b = 1; b < shift; ++b) {
+        double q = 0;
+        for (int i = 0; i < kRate; ++i) q += p[static_cast<std::size_t>(i)] * p[static_cast<std::size_t>((i + b) % kRate)];
+        least = std::min(least, q);
+      }
+      if (least < 0.3 * all) most = std::max(most, s / all);
+    }
+    return most > 0.6;
+  }
+
   void recognise() {
     const uint64_t window = 12 * kRate;
     if (end() < base + window) return;
@@ -120,7 +175,7 @@ struct TimeSignalDecoder::Impl {
     for (const auto* env : {&narrow, &broad}) {
       const double at1 = fold(*env, from, kRate);
       const double off = std::max(fold(*env, from, kRate * 0.95), fold(*env, from, kRate * 1.05));
-      if (at1 > 0.5 && at1 > 3.0 * off) {
+      if (at1 > 0.5 && at1 > 3.0 * off && !oftener(*env, from)) {
         seconds = true;
         out.push_back("time signal: second pulses (exactly 1 s apart)");
         return;

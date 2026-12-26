@@ -32,6 +32,9 @@ struct DrmDetector::Impl {
     int tu, tg, ts;              // in samples
     std::vector<std::complex<double>> p;  // per phase of the symbol
     std::vector<double> e;
+    int other;                   // another lag, where an OFDM symbol is nothing like itself
+    std::vector<std::complex<double>> pOther;
+    std::vector<double> eOther;
     int hits = 0;
   };
   Fold folds[4];
@@ -56,25 +59,34 @@ struct DrmDetector::Impl {
       f.ts = f.tu + f.tg;
       f.p.assign(static_cast<std::size_t>(f.ts), {0, 0});
       f.e.assign(static_cast<std::size_t>(f.ts), 0);
+      f.other = static_cast<int>(std::lround(0.6 * f.tu));
+      f.pOther = f.p, f.eOther = f.e;
     }
   }
 
   // The window's verdict for one mode: the guard interval's correlation
-  // against the rest of the symbol.
+  // against the rest of the symbol. (A telegraph's bit of 20 ms, 50 Bd, is as
+  // long as a symbol of mode C, and like itself 14.66 ms on for the length of
+  // its guard interval; but at any shorter lag too.)
   bool judge(Fold& f) {
     const int ts = f.ts, tg = f.tg;
     double bestC = -1;
     int best = 0;
     std::vector<double> c(static_cast<std::size_t>(ts));
-    for (int ph = 0; ph < ts; ++ph) {
+    auto over = [&](const std::vector<std::complex<double>>& ps, const std::vector<double>& es, int ph) {
       std::complex<double> p = 0;
       double e = 1e-30;
       for (int k = 0; k < tg; ++k) {
         const std::size_t i = static_cast<std::size_t>((ph + k) % ts);
-        p += f.p[i];
-        e += f.e[i];
+        p += ps[i];
+        e += es[i];
       }
-      const double v = std::abs(p) / e;
+      return std::abs(p) / e;
+    };
+    double elsewhere = 0;
+    for (int ph = 0; ph < ts; ++ph) {
+      const double v = over(f.p, f.e, ph);
+      elsewhere = std::max(elsewhere, over(f.pOther, f.eOther, ph));
       c[static_cast<std::size_t>(ph)] = v;
       if (v > bestC) bestC = v, best = ph;
     }
@@ -86,10 +98,12 @@ struct DrmDetector::Impl {
     }
     std::fill(f.p.begin(), f.p.end(), std::complex<double>(0, 0));
     std::fill(f.e.begin(), f.e.end(), 0);
+    std::fill(f.pOther.begin(), f.pOther.end(), std::complex<double>(0, 0));
+    std::fill(f.eOther.begin(), f.eOther.end(), 0);
     if (rest.empty()) return false;
     std::sort(rest.begin(), rest.end());
     const double median = rest[rest.size() / 2], top = rest[rest.size() * 95 / 100];
-    return bestC > 0.3 && bestC - median > 0.25 && bestC > top + 0.15;
+    return bestC > 0.3 && bestC - median > 0.25 && bestC > top + 0.15 && elsewhere < 0.6 * bestC;
   }
 };
 
@@ -122,6 +136,10 @@ void DrmDetector::process(const float* audio, std::size_t count) {
       const std::size_t ph = static_cast<std::size_t>((d.n - static_cast<uint64_t>(f.tu)) % static_cast<uint64_t>(f.ts));
       f.p[ph] += a * std::conj(b);
       f.e[ph] += 0.5 * (std::norm(a) + std::norm(b));
+      const std::complex<double> o = d.x[last - static_cast<std::size_t>(f.other)];
+      const std::size_t at = static_cast<std::size_t>((d.n - static_cast<uint64_t>(f.other)) % static_cast<uint64_t>(f.ts));
+      f.pOther[at] += o * std::conj(b);
+      f.eOther[at] += 0.5 * (std::norm(o) + std::norm(b));
     }
     ++d.n;
     if (d.n - d.windowStart >= static_cast<uint64_t>(2 * d.rate)) {

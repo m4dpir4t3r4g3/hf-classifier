@@ -112,6 +112,10 @@ std::vector<FtxMessage> FtxDecoder::decodeSlot(const float* audio, std::size_t n
   cfg.time_osr = 2;
   cfg.freq_osr = 2;
   cfg.protocol = ft4_ ? FTX_PROTOCOL_FT4 : FTX_PROTOCOL_FT8;
+  // The whole buffer, which may be longer than a slot (margins before and
+  // after it, for a receiver clock that is off): the candidate search covers
+  // all of it.
+  cfg.slot_time = static_cast<float>(n) / 12000.0f;
   monitor_init(&mon, &cfg);
   for (std::size_t pos = 0; pos + static_cast<std::size_t>(mon.block_size) <= n; pos += static_cast<std::size_t>(mon.block_size))
     monitor_process(&mon, audio + pos);

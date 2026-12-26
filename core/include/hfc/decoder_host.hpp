@@ -27,6 +27,13 @@
 //   350 .. 900 Hz      RTTY 50 Bd / 450 Hz
 //   1300 .. 3600 Hz    ALE 2G (8FSK) and 3G/4G (8PSK bursts)
 //
+// Radars, DRM broadcasts and wideband modems come named by the
+// WideSignalFinder (Emission::wide): no session, only their label.
+//
+// The user's locks (DecodeLock) have a decoder each for good, on a channel
+// fixed at the lock's frequency, fed while an emission is in its band:
+// those emissions get no session (LockBand, lockSamples).
+//
 // After 3 s of audio, decoders for what the feature meter measured join:
 // RTTY at a measured 2-FSK shift and rate, BPSK and QPSK at a measured PSK
 // rate of 31.25 to 500 Bd (addMeasuredCandidates).
@@ -50,12 +57,14 @@
 // delivered by poll() (call it regularly) and flush().
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -64,6 +73,8 @@
 #include "hfc/features.hpp"
 #include "hfc/fax.hpp"
 #include "hfc/frequency_list.hpp"
+#include "hfc/interference.hpp"
+#include "hfc/wide_signal.hpp"
 #include "hfc/dsp.hpp"
 #include "hfc/worker_pool.hpp"
 
@@ -88,6 +99,27 @@ struct DecodeEvent {
   // A received picture (radiofax) that `text`, which holds "[picture]",
   // is about; else null.
   std::shared_ptr<const FaxImage> image;
+  std::string lock;         // read by a lock's decoder (DecodeLock::id), else ""
+};
+
+// A frequency the user locked a decoder to (an emission's "Lock"): one
+// decoder of its own for good, on a channel that stays at `hz`. It reads
+// while the detector has an emission in its band, from just before that
+// emission began (the channel's audio is kept a few seconds), and keeps
+// what it learnt (Morse: the tone, speed and levels) however long the
+// station is off, so a station back after minutes or days is read from its
+// first signal on. The speed it reads Morse at is reported
+// (Config::lockTiming), for the user to see; a new run's decoder measures
+// it again from the first seconds (a station's partner on the same
+// frequency, at another speed, may have been the last one read). Emissions
+// in the band get no session of their own: the lock's text is theirs.
+// Everything it reads is published (the user said what it is), so it reads
+// short messages too.
+struct DecodeLock {
+  std::string id;
+  double hz = 0;        // RF: the station (Morse: its tone)
+  double widthHz = 0;   // the band, centred on hz, that its emissions are in (0: lockWidth(decoder))
+  std::string decoder;  // a name chosenDecoders() lists, or "RTTY <baud>/<shift>"
 };
 
 // A frequency window the user set (on the waterfall, or a marker's "decode
@@ -98,6 +130,12 @@ struct DecodeEvent {
 struct DecodeRule {
   double loHz = 0, hiHz = 0;  // RF
   std::string decoder;
+  // A marker's (its id; "" for a window): its Morse decoder is kept between
+  // the station's transmissions for as long as the program runs, and the
+  // speed it learns is reported (Config::markerTiming); `wpm`, the speed
+  // learnt before (0: none), starts the next one.
+  std::string marker;
+  double wpm = 0;
 };
 
 class DecoderHost {
@@ -105,22 +143,34 @@ class DecoderHost {
   struct Config {
     bool enable = true;       // per-emission decoding
     bool ftx = true;          // FT8 / FT4 sub-bands
-    int maxSessions = 48;     // emissions decoded at once; more are left undecoded
+    int maxSessions = 48;     // emissions decoded at once (and as many more with Morse only); more are left undecoded
     // What the processing is spent on (changeable while running: setPolicy).
     bool measureUnknown = true;   // measure and classify emissions no decoder fits
     double giveUpSeconds = 120;   // an emission no decoder has read in this long is left (0: never)
     double minSnrDb = 0;          // emissions weaker than this get no session
     int threads = 0;              // threads for the sessions, the caller's included (0: as many as useful)
     // Decoder families switched off: "CW", "PSK", "RTTY", "SITOR-B", "DSC",
-    // "ALE", "Akula", "4:3 code", "FAX", "SSTV", "TIME", "DRM" (per
-    // emission) and "FT8", "FT4", "WSPR", "HFDL" (the sub-bands and
-    // listed channels decoded all the time).
+    // "ALE", "Akula", "4:3 code", "Serial modem" (wideband data too),
+    // "FAX", "SSTV", "TIME", "DRM", "Voice", "Radar" (per emission) and
+    // "FT8", "FT4", "WSPR", "HFDL" (the sub-bands and listed channels
+    // decoded all the time).
     std::set<std::string> disabled;
     double audioCentre = 1500.0;
     // Known frequencies (may be null): shown with an emission's features,
     // rank the catalogue's modes, and name decoders to try.
     std::shared_ptr<const FrequencyList> frequencies;
+    // Interference near the receiver (InterferenceModel): steady narrow
+    // lines are learnt, and those on a comb of them labelled "Interference"
+    // once measured (their sessions end then). Shared by the receivers and
+    // kept between runs by the program. Null: none.
+    std::shared_ptr<InterferenceModel> interference;
     std::shared_ptr<const std::vector<DecodeRule>> rules;  // the user's windows (setPolicy changes them)
+    std::shared_ptr<const std::vector<DecodeLock>> locks;  // the user's locks (setPolicy changes them)
+    // A marker's Morse decoder learnt its station's speed (from the
+    // processing thread; may be empty).
+    std::function<void(const std::string& marker, double wpm)> markerTiming;
+    // ... a lock's (by its id; at most when the speed changed by 1.5 WPM).
+    std::function<void(const std::string& lock, double wpm)> lockTiming;
   };
   using DecodeFn = std::function<void(const DecodeEvent&)>;
   // An emission's measured features (FeatureMeter): once after 8 s of
@@ -135,13 +185,30 @@ class DecoderHost {
   // The listed HFDL channels inside the band (their dial frequencies).
   std::vector<double> hfdlChannels() const;
 
-  // Changes maxSessions, measureUnknown, giveUpSeconds, minSnrDb and
-  // disabled of the Config (from the thread that feeds it). Sessions of
-  // decoders now disabled end; sub-bands are planned again.
+  // Changes maxSessions, measureUnknown, giveUpSeconds, minSnrDb, disabled,
+  // rules and locks of the Config (from the thread that feeds it). Sessions
+  // of decoders now disabled end; sub-bands are planned again. A new lock
+  // takes over the decoder already reading its station (a session's, or one
+  // parked there), with what it learnt; a lock removed publishes what it
+  // holds, and its emissions get sessions again.
   void setPolicy(const Config& policy);
+  // The band a lock of `decoder` reads emissions in when it gives none.
+  static double lockWidth(const std::string& decoder);
+  // The decoders a lock can have (those of chosenDecoders() that read text
+  // or pictures), and whether `name` is one.
+  static std::vector<std::string> lockDecoders();
+  static bool lockable(const std::string& name);
   // Is decoder family `family` (or the decoder named `name`, by its
   // family) switched off?
   bool disabled(const std::string& name) const;
+  // Does an emission starting at `hz`, `bwHz` wide (at `utc`), start on a
+  // line of interference near the receiver, measured there before, on a
+  // comb (InterferenceModel::knownLine)? Within a quarter of its width (the
+  // detector's first estimate of a narrow emission is a few bins wide and
+  // off by up to half of them), 12 Hz at least. Never where a frequency
+  // list names a station (within 100 Hz), in a window the user gave a
+  // decoder, or with the "Interference" family switched off.
+  bool knownInterference(double hz, double bwHz, double utc) const;
   // Leave emission `id`: its session ends and it gets no new one.
   void ignore(uint64_t emissionId);
 
@@ -151,10 +218,12 @@ class DecoderHost {
   struct SessionInfo {
     uint64_t emissionId = 0;
     double centreHz = 0, widthHz = 0, snrDb = 0;
-    std::string state;      // "decoding", "trying", "measuring"
+    double channelHz = 0;   // where its channel is centred
+    std::string state;      // "decoding", "trying", "measuring"; "locked" (a lock's, reading), "waiting" (a lock's, nothing in its band)
     std::string decoder;    // the winner (decoding), else the decoders tried, comma-separated
     double ageSeconds = 0;  // since the session started
     double cpuSeconds = 0;
+    std::string lock;       // a lock's (its id; emissionId 0 while waiting), else ""
   };
   struct Usage {
     std::map<std::string, double> seconds;  // by activity: "decoder CW", "measuring", "FT8/FT4", ...
@@ -194,6 +263,13 @@ class DecoderHost {
   void flush();
 
   std::size_t sessions() const { return sessions_.size(); }
+  // The emissions whose Morse is being read now, and until when: the decoder
+  // reads a station through fades that hide it from the detector, which must
+  // not end its emission meanwhile (Detector::heard).
+  std::vector<std::pair<uint64_t, double>> beingRead() const;
+  // The telegraphs (F1B: two tones keyed in turn) its sessions' meters have
+  // recognised, for the detector to follow as one signal each.
+  std::vector<WideSignal> telegraphs() const;
   // RF ranges of the FT8/FT4 sub-bands being decoded.
   struct Band {
     double dialHz;
@@ -207,17 +283,54 @@ class DecoderHost {
   // accepted too, at 30-300 Bd and 50-1100 Hz), and whether `name` is one.
   static std::vector<std::string> chosenDecoders();
   static bool choosable(const std::string& name);
+  // Decoders that were to listen to an audio view their session lacks
+  // (left out; a bug if not 0), since the program started: for the tests.
+  static int viewMisses();
 
  private:
   struct Session;
   struct FtxBand;
   struct HfdlBand;
+  struct LockBand;
   class FtxWorker;
+
+  // The locks (by id), each with its decoder, and their channels.
+  std::map<std::string, std::unique_ptr<LockBand>> locks_;
+  std::map<int, LockBand*> lockChannels_;  // by channel id
+  // Brings locks_ in line with cfg_.locks and the receiver's band: channels
+  // for the locks inside it (their decoders kept), what the ones gone held
+  // published.
+  void planLocks();
+  // The lock whose band emission `e` is in (null: none).
+  LockBand* lockFor(const Emission& e) const;
+  // A new lock's decoder: the one reading its station now, if any (a
+  // session's, which ends; or a parked Morse decoder).
+  void adoptDecoder(LockBand& b);
+  void closeLock(LockBand& b);
+  void lockSamples(LockBand& b, const cfloat* samples, std::size_t n, uint64_t firstSample);
+  void publishLock(LockBand& b, bool all, double utc);
+  // Before each block's samples are processed: the emissions in each
+  // lock's band (in the caller's thread; the lock's job reads its copy).
+  void noteLockEmissions();
 
   bool inFtxBand(double loHz, double hiHz) const;
   void startSession(const Emission& e);
-  // Ends a session, publishing what its decoder still holds.
-  void endSession(std::map<int, std::unique_ptr<Session>>::iterator it);
+  // Ends a session, publishing what its decoder still holds; `park`: its
+  // emission ended, and its Morse decoder is kept for the next one there.
+  void endSession(std::map<int, std::unique_ptr<Session>>::iterator it, bool park = false);
+  // Morse decoders of emissions that ended, kept a while by frequency: the
+  // next emission there (the same station after a pause, or the other side
+  // of a contact) continues with what the decoder learnt and the text it
+  // read (CwCandidate).
+  struct ParkedCw;
+  std::vector<std::unique_ptr<ParkedCw>> parkedCw_;
+  void parkCw(Session& s);
+  void expireParked(double now, std::size_t count = static_cast<std::size_t>(-1));
+  // (`marker`: the session's; a marker's own decoder is taken first.)
+  std::unique_ptr<ParkedCw> takeParkedCw(const Emission& e, double bandwidthHz, const std::string& marker = "");
+  // A marker's station's speed, learnt this run (by marker id).
+  std::map<std::string, double> markerWpm_;
+  void noteMarkerSpeed(const std::string& marker, bool passed, double wpm);
   // Ends it silently (its emission turned out to be part of another).
   void dropSession(std::map<int, std::unique_ptr<Session>>::iterator it);
   void planFtx();
@@ -227,6 +340,7 @@ class DecoderHost {
   void ftxSamples(FtxBand& b, const cfloat* samples, std::size_t n, uint64_t firstSample);
   void submitSlot(FtxBand& b);
   void emit(const DecodeEvent& e);
+  void deliver(const DecodeEvent& e);
   // The sessions' and HFDL channels' kept samples, processed in parallel.
   void runPending();
   void sessionSamples(Session& s, const cfloat* samples, std::size_t n, uint64_t firstSample);
@@ -234,7 +348,7 @@ class DecoderHost {
   std::map<std::string, double>& busyMap();
   double& insideTime();
   // Measures the session's features and reports them (once).
-  void reportFeatures(Session& s);
+  void reportFeatures(Session& s, bool last = false);
   // At 3 s: decoders for the parameters measured (RTTY at the measured
   // shift and rate, BPSK and QPSK at the measured rate), fed the audio so far.
   void addMeasuredCandidates(Session& s);
@@ -264,7 +378,8 @@ class DecoderHost {
   std::unique_ptr<WorkerPool> pool_;
   std::map<std::string, double> busy_;
   double inside_ = 0;
-  double lastEnforce_ = -1;  // stream time of the last enforce()
+  double lastEnforce_ = -1;
+  double nowUtc_ = -1;  // the latest time an emission was seen (stream time)  // stream time of the last enforce()
   std::map<uint64_t, char> left_;  // 'g' given up, 'i' ignored, 'm' measured, no decoder for it
   // Ends sessions that the policy no longer wants (given up, disabled).
   void enforce();
@@ -275,7 +390,84 @@ class DecoderHost {
   bool evictForDecodable();
   bool evictUndecided();
   bool evictAnyUnchosen();  // for an emission in a window the user gave a decoder
+  // The Morse band service: sessions decoding Morse only do not count
+  // against maxSessions (there may be as many of them again).
+  bool light(const Session& s) const;
+  int heavySessions() const;
+  int lightSessions() const;
+  bool evictUndecidedMorse();
+  bool evictPausedMorse();
+  // Steady narrow lines measured (reportFeatures, on the workers): when a
+  // comb is found, those of them still on the air and on it are labelled
+  // too (labelCombLines, from enforce).
+  struct MeasuredLine {
+    uint64_t id;
+    double hz;
+    bool labelled;
+  };
+  std::mutex linesMu_;
+  std::vector<MeasuredLine> measuredLines_;
+  std::atomic<bool> combsChanged_{false};
+  void labelCombLines();
+  // Wide signals (Emission::wide) that the finder has named: a radar, DRM,
+  // a wideband modem. Their emissions are labelled with it and described in
+  // one line, a second after they began (or when they end), and get no
+  // session. True for such an emission.
+  bool nameWide(const Emission& e, bool ending = false);
+  struct WideNamed {
+    double since = 0;
+    bool told = false;
+  };
+  std::map<uint64_t, WideNamed> wideNamed_;
+  // A voice (Emission::wide of kind Voice) or an AM station (carrierHz):
+  // labelled, with its sideband, dial and designator, told again when more is
+  // known; no session. True for such an emission.
+  bool nameVoice(const Emission& e, bool ending = false);
+  struct VoiceNamed {
+    bool told = false;
+    double utc = 0, dialHz = 0;
+    std::string label, mode, designator;
+  };
+  std::map<uint64_t, VoiceNamed> voiceNamed_;
+  // Telegraphs: what the sessions' meters found, after each block; kept for
+  // some minutes after one was last recognised (its next transmission is one
+  // emission from the start), but dropped when what is there is not one.
+  struct KnownTelegraph {
+    WideSignal signal;  // (heardUtc: last recognised)
+    bool idle = true;
+    double agree = 0;
+    // How often each rate and shift was measured lately (the usual one is
+    // given: a weak one's shift is measured 10 Hz off now and then).
+    std::map<int, double> rates, shifts;
+  };
+  std::vector<KnownTelegraph> telegraphs_;
+  uint64_t nextTelegraph_ = 1;
+  void noteTelegraphs();
+  bool becomeTelegraphic(Session& s);
+  // Labels a telegraph's emission "F1B" with its rate and shift, until a
+  // decoder reads it; said again when one that idled begins to send.
+  void nameTelegraph(const Emission& e);
+  struct TelegraphNamed {
+    double baud = 0, shiftHz = 0;
+    bool idle = true;
+  };
+  std::map<uint64_t, TelegraphNamed> telegraphNamed_;
+  // Labels a 2G ALE call nothing could be read of, when it ends; those read.
+  void nameAle(const Emission& e);
+  std::set<uint64_t> aleRead_;
+  // Its measurements (features: what it is, and its dial), once it is sure.
+  bool aleSure(const Emission& e) const;
+  void tellAle(const Emission& e);
+  std::set<uint64_t> aleTold_;
+  // Serial modems whose session started over on their band's middle: how
+  // often.
+  std::map<uint64_t, int> moved_;
   const DecodeRule* ruleFor(double hz) const;
+  // The one that decides for emission `e`. A window is for what the user
+  // saw there: one over a modem (wider than 1 kHz) is not for the Morse
+  // station on top of it (Emission::overlaid), nor one with a decoder of a
+  // narrow mode, for that station, for the modem.
+  const DecodeRule* ruleFor(const Emission& e) const;
   bool excluded(double loHz, double hiHz) const;  // in a "none" window
 };
 

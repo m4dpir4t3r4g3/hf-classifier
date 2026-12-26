@@ -6,11 +6,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <thread>
 
 #include "classifier_app.hpp"
+#include "crash_guard.hpp"
 #include "diagnostics.hpp"
 #include "log_capture.hpp"
 #include "demo_scene.hpp"
@@ -31,6 +33,37 @@ static DecoderHost::Config decoderPolicy(const Settings& s, DecoderHost::Config 
   base.minSnrDb = s.minSnrDb;
   base.disabled = std::set<std::string>(s.disabledDecoders.begin(), s.disabledDecoders.end());
   return base;
+}
+
+// The automatic recording's rules from the settings (checked when read).
+static AutoRecordRules autoRecordRules(const Settings& s) {
+  AutoRecordRules r;
+  r.on = s.autoRecord;
+  r.unknown = s.autoUnknown;
+  parseAutoRecordWords(s.autoMatch, &r.match);
+  r.everything = s.autoEverything;
+  parseAutoRecordRanges(s.autoRanges, &r.rangesHz);
+  r.minSnrDb = s.autoMinSnrDb;
+  r.minSeconds = s.autoMinSeconds;
+  r.minBandwidthHz = s.autoMinBandwidthHz;
+  r.maxBandwidthHz = s.autoMaxBandwidthHz;
+  r.maxSeconds = s.autoMaxSeconds;
+  r.wholeBand = s.autoWholeBand;
+  r.perHour = s.autoPerHour;
+  r.maxMegabytes = s.autoMaxMegabytes;
+  r.deleteOldest = s.autoDeleteOldest;
+  r.againMinutes = s.autoAgainMinutes;
+  return r;
+}
+
+static bool sameAutoRecord(const Settings& a, const Settings& b) {
+  return a.autoRecord == b.autoRecord && a.autoUnknown == b.autoUnknown && a.autoMatch == b.autoMatch &&
+         a.autoEverything == b.autoEverything && a.autoRanges == b.autoRanges && a.autoMinSnrDb == b.autoMinSnrDb &&
+         a.autoMinSeconds == b.autoMinSeconds && a.autoMinBandwidthHz == b.autoMinBandwidthHz &&
+         a.autoMaxBandwidthHz == b.autoMaxBandwidthHz && a.autoMaxSeconds == b.autoMaxSeconds &&
+         a.autoWholeBand == b.autoWholeBand && a.autoPerHour == b.autoPerHour &&
+         a.autoMaxMegabytes == b.autoMaxMegabytes && a.autoDeleteOldest == b.autoDeleteOldest &&
+         a.autoAgainMinutes == b.autoAgainMinutes;
 }
 
 
@@ -78,8 +111,9 @@ int playback(ClassifierApp& app, const RunOptions& o, const std::atomic<bool>& s
   }
   app.flushReceivers();
   app.setSourceState("playback_done", o.play);
-  std::printf("playback done in %.1f s\n",
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  std::printf("playback done in %.1f s\n%s",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+              app.processingSummary().c_str());
   if (!o.exitAtEnd) {
     std::printf("the UI stays up\n");
     while (!stop) std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -140,6 +174,21 @@ DiagnosticInputs reportInputs(const RunOptions& o, const Settings& s, const std:
               {"hf_classifier.log", dataFile("hf_classifier.log")},
               {"hf_classifier.previous.log", dataFile("hf_classifier.previous.log")},
               {"sdrconnect_headless.log", dataFile("sdrconnect_headless.log")}};
+  // The user's windows, markers and locks: what they choose to decode where
+  // (a window's decoder once crashed the program, and the report did not
+  // show it).
+  if (!o.frequenciesDir.empty()) {
+    const auto dir = std::filesystem::u8path(o.frequenciesDir);
+    in.files.push_back({"decode_windows.json", (dir / "decode_windows.json").u8string()});
+    in.files.push_back({"my_markers.json", (dir / myMarkersFile()).u8string()});
+    in.files.push_back({"locks.json", (dir / "locks.json").u8string()});
+  }
+  // The newest crash dump, under its own name (when it happened), if the
+  // program has crashed: where in the code, with the build's symbols.
+  for (const char* ext : {".dmp", ".txt"}) {
+    const std::string crash = newestCrashFile(dataFile("crashes"), ext);
+    if (!crash.empty()) in.files.push_back({std::filesystem::u8path(crash).filename().u8string(), crash});
+  }
   in.programLog = capturedOutput();
   return in;
 }
@@ -259,7 +308,9 @@ std::string usageText() {
       "  --db PATH          log database (default: in the data folder)\n"
       "  --settings PATH    settings file (default: in the data folder)\n"
       "  --frequencies DIR  frequency lists to read (default: the frequencies folder in the data folder)\n"
-      "  --recordings DIR   where recordings made from the window go (default: recordings in the data folder)\n"
+      "  --recordings DIR   where recordings made from the window go (default: recordings in the data folder);\n"
+      "                     automatic recordings go to its folder \"auto\"\n"
+      "  --auto-record      record automatically, by the rules in the settings, for this run\n"
       "  --pictures DIR     where received pictures (radiofax) go (default: pictures in the data folder)\n"
       "  --open / --no-open open the window at start (or not)\n"
       "  --language bg|en   language of the UI\n"
@@ -277,6 +328,7 @@ RunOptions defaultRunOptions() {
   o.settingsPath = dataFile("settings.json");
   o.dbPath = dataFile("hf_classifier.db");
   o.frequenciesDir = dataFile("frequencies");
+  o.interferencePath = dataFile("interference.json");
   o.recordingsDir = dataFile("recordings");
   o.picturesDir = dataFile("pictures");
   o.reportsDir = dataFile("reports");
@@ -290,6 +342,26 @@ RunOptions defaultRunOptions() {
 bool parseCommandLine(const std::vector<std::string>& args, RunOptions& o, std::string* error, bool* help) {
   Settings& s = o.settings;
   bool openSet = false, httpSet = false, dbSet = false, picturesSet = false;
+  // --settings is read before everything else, wherever it is on the line,
+  // so that the other options override the file whatever their order.
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "-h" || args[i] == "--help") break;
+    if (args[i] != "--settings") continue;
+    if (i + 1 >= args.size()) {
+      if (error) *error = "--settings needs a value";
+      return false;
+    }
+    o.settingsPath = args[i + 1];
+    Settings t;
+    std::string err;
+    if (!loadSettings(o.settingsPath, t, &err)) {
+      if (error) *error = err;
+      return false;
+    }
+    s = t;
+    o.fileSettings = t;
+    o.openWindow = false;
+  }
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& a = args[i];
     auto next = [&](std::string& v) {
@@ -305,18 +377,7 @@ bool parseCommandLine(const std::vector<std::string>& args, RunOptions& o, std::
       if (help) *help = true;
       return true;
     } else if (a == "--settings") {
-      if (!next(v)) return false;
-      // Read first, so that the other options override it.
-      o.settingsPath = v;
-      Settings t;
-      std::string err;
-      if (!loadSettings(v, t, &err)) {
-        if (error) *error = err;
-        return false;
-      }
-      s = t;
-      o.fileSettings = t;
-      if (!openSet) o.openWindow = false;
+      if (!next(v)) return false;  // read above, before the other options
     } else if (a == "--host") {
       if (!next(s.sdrHost)) return false;
     } else if (a == "--port") {
@@ -355,6 +416,8 @@ bool parseCommandLine(const std::vector<std::string>& args, RunOptions& o, std::
       if (!next(o.frequenciesDir)) return false;
     } else if (a == "--recordings") {
       if (!next(o.recordingsDir)) return false;
+    } else if (a == "--auto-record") {
+      s.autoRecord = true;
     } else if (a == "--pictures") {
       if (!next(o.picturesDir)) return false;
       picturesSet = true;
@@ -455,8 +518,8 @@ int runClassifier(const RunOptions& opt, const std::atomic<bool>& stop, const Ru
       for (const auto& p : paths) {
         const std::string name = std::filesystem::u8path(p).filename().u8string();
         // Not lists: the user's markers (read below), KiwiSDR's categories,
-        // the user's decode windows, files being written.
-        if (name == myMarkersFile() || name == "dx_community_config.json" || name == "decode_windows.json" ||
+        // the user's decode windows and locks, files being written.
+        if (name == myMarkersFile() || name == "dx_community_config.json" || name == "decode_windows.json" || name == "locks.json" ||
             (name.size() > 5 && name.compare(name.size() - 5, 5, ".part") == 0))
           continue;
         if (name.rfind("sked-", 0) == 0 && name != newestSked) {
@@ -479,14 +542,44 @@ int runClassifier(const RunOptions& opt, const std::atomic<bool>& stop, const Ru
   };
   cfg.pipeline.decoders.frequencies = loadFrequencies(true);
   const bool live = opt.play.empty() && !opt.demo;
+  // Interference near the receiver (InterferenceModel), learnt live and kept
+  // between runs in the data folder; a recording's or the demo's are its own.
+  auto interference = std::make_shared<InterferenceModel>();
+  const std::string interferenceFile = live ? opt.interferencePath : std::string();
+  if (!interferenceFile.empty() && interference->load(interferenceFile, static_cast<double>(std::time(nullptr))))
+    std::printf("interference near the receiver: %zu combs, %zu lines (%s)\n", interference->combs().size(), interference->lines(),
+                interferenceFile.c_str());
+  cfg.pipeline.decoders.interference = interference;
+  app.setInterference(interference, interferenceFile);
   const std::string source =
       live ? "SDRconnect " + opt.settings.sdrHost + ":" + std::to_string(opt.settings.sdrPort) : opt.demo ? "demo" : opt.play;
   app.setMode(live ? "live" : "playback");
   app.setFrequencyReload([loadFrequencies] { return loadFrequencies(false); }, opt.frequenciesDir);
   app.setRecordings(opt.recordingsDir, !opt.demo);  // a recording of the demo would count as one of a real signal
+  // Automatic recording (never of the demo), into the recordings' "auto".
+  const std::string autoFolder = opt.demo || opt.recordingsDir.empty()
+                                     ? std::string()
+                                     : (std::filesystem::u8path(opt.recordingsDir) / "auto").u8string();
+  app.setAutoRecord(autoRecordRules(opt.settings), autoFolder);
+  app.setLogRetention(opt.settings.logKeepDays, opt.settings.logMaxMegabytes);
   app.setPictures(opt.picturesDir);
   app.setFolderOpener([](const std::string& path) { openFolder(path); });
   app.setSystemLanguage(systemLanguage());
+  // Voice transcription: the model from the installer (<program>\models), or
+  // one the user put in <data folder>\models.
+  auto transcription = [](const Settings& s) {
+    ClassifierApp::Transcription t;
+    const auto exe = std::filesystem::u8path(systemInfo().executable);
+    if (!exe.empty()) t.modelFolders.push_back((exe.parent_path() / "models").u8string());
+    const std::string data = dataDirectory();
+    if (!data.empty()) t.modelFolders.push_back((std::filesystem::u8path(data) / "models").u8string());
+    t.language = s.transcribeLanguage;
+    t.threads = s.transcribeThreads;
+    t.speechFilter = s.transcribeFilter;
+    t.clean = s.transcribeClean;
+    return t;
+  };
+  app.setTranscription(transcription(opt.settings));
 
   // The settings as the UI shows and changes them. A change is made to
   // both those in effect and the file's, so that the file never takes up
@@ -512,9 +605,18 @@ int runClassifier(const RunOptions& opt, const std::atomic<bool>& stop, const Ru
             return "save_failed";
           }
         }
+        // (Other colours: the decoders have nothing to do with them.)
+        if (current.onlyLooksDiffer(t)) {
+          current = t;
+          file = f;
+          return "";
+        }
         if (!t.sameSource(current)) restart = true;
         // Where the processing goes: at once.
         app.setDecoderPolicy(decoderPolicy(t, cfg.pipeline.decoders));
+        app.setTranscription(transcription(t));  // from the next start
+        if (!sameAutoRecord(t, current)) app.setAutoRecord(autoRecordRules(t), autoFolder);
+        app.setLogRetention(t.logKeepDays, t.logMaxMegabytes);
         current = t;
         file = f;
         return "";
@@ -604,6 +706,7 @@ int runClassifier(const RunOptions& opt, const std::atomic<bool>& stop, const Ru
     }
   }
   app.stop();
+  if (!interferenceFile.empty()) interference->save(interferenceFile);
   const uint64_t dropped = app.droppedSamples();
   if (dropped) std::printf("%llu samples dropped: processing was too slow\n", static_cast<unsigned long long>(dropped));
   return rc;

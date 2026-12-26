@@ -14,6 +14,10 @@ namespace hfc {
 
 struct Settings {
   std::string language;           // "bg", "en"; "" = the system's language
+  // The window's colours ("dark", "amber"...; "" = light or dark as Windows is)
+  // and the waterfall's ("" = those that go with them). The window knows the
+  // names; one it does not know is as "".
+  std::string theme, waterfallColors;
   // SDRconnect.
   std::string sdrHost = "127.0.0.1";
   int sdrPort = 5454;
@@ -31,9 +35,36 @@ struct Settings {
   int giveUpSeconds = 120;        // leave an emission no decoder has read in this long (0: never)
   int minSnrDb = 0;               // no session for emissions weaker than this (dB)
   std::vector<std::string> disabledDecoders;  // decoder families switched off ("PSK", "FT8", ...)
+  // Voice transcription (started from the UI, never by itself).
+  std::string transcribeLanguage = "auto";  // "auto" or a language code whisper knows ("en", "ru", "bg", ...)
+  int transcribeThreads = 0;                // 0: as many as the fast cores, less one
+  bool transcribeFilter = true;             // whisper's speech filter (VAD) first
+  bool transcribeClean = true;              // the audio cleaned up first (noise, tones, fading)
+  // Automatic recording (auto_recorder.hpp), applied at once.
+  bool autoRecord = false;
+  bool autoUnknown = true;        // what no decoder read
+  std::string autoMatch;          // and what is called one of these ("ALE, PSK, STANAG 4285")
+  bool autoEverything = false;    // or everything
+  std::string autoRanges;         // only here, kHz ("7000-7300, 14070-14100"; "" anywhere)
+  int autoMinSnrDb = 10;
+  int autoMinSeconds = 5;         // on the air at least
+  int autoMinBandwidthHz = 0, autoMaxBandwidthHz = 0;  // 0: no limit
+  int autoMaxSeconds = 120;       // the longest recording
+  bool autoWholeBand = false;     // the whole band instead of the emission alone
+  int autoPerHour = 20;           // 0: no limit
+  int autoMaxMegabytes = 2000;    // 0: no limit
+  bool autoDeleteOldest = false;  // when full, make room (else stop)
+  int autoAgainMinutes = 10;      // the same frequency not again for this long
+  // The log (Store::trim), applied at once: what is older than so many days
+  // goes (0: no limit by age), and the oldest goes while it holds more than
+  // so many megabytes (0: no limit by size).
+  int logKeepDays = 0;
+  int logMaxMegabytes = 2000;
 
   bool operator==(const Settings& o) const;
   bool operator!=(const Settings& o) const { return !(*this == o); }
+  // Do the two differ in how the window looks, and in nothing else?
+  bool onlyLooksDiffer(const Settings& o) const;
   // Do the two differ in anything that needs a new connection to SDRconnect?
   bool sameSource(const Settings& o) const;
 };
@@ -52,7 +83,7 @@ bool saveSettings(const std::string& path, const Settings& s, std::string* error
 // As JSON, for the UI (one line).
 std::string settingsJson(const Settings& s);
 // Changes `s` from the fields of a UI command; false (with an error code for
-// the UI: "bad_port", "bad_tuner", "bad_host", "bad_language") if a value is
+// the UI: "bad_port", "bad_tuner", "bad_host", "bad_language"...) if a value is
 // not acceptable, and then `s` is unchanged.
 bool applySettingsFields(const std::vector<JsonField>& fields, Settings& s, std::string* errorCode);
 

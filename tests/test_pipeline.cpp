@@ -14,6 +14,7 @@
 
 #include "PskModulator.h"
 #include "hfc/frequency_list.hpp"
+#include "hfc/interference.hpp"
 #include "hfc/decoder_host.hpp"
 #include "hfc/ftx_decoder.hpp"
 #include "demo_scene.hpp"
@@ -318,9 +319,15 @@ TEST(decoder_host_candidates_follow_bandwidth) {
   CHECK(has(DecoderHost::candidatesFor(500), "QPSK500"));
   CHECK(has(DecoderHost::candidatesFor(1100), "PSK500"));
   // A session is ALE (two audio views) or not: no PSK where ALE starts.
-  // (Akula's detector listens to the first view of either kind of session.
-  // The radiofax decoder listens to the second view of an ALE session.)
-  for (const auto& n : DecoderHost::candidatesFor(1300)) CHECK(n.rfind("ALE", 0) == 0 || n == "Akula" || n == "FAX" || n == "SSTV" || n == "TIME" || n == "DRM");
+  // (Akula's, the voice detector and the serial-modem recogniser listen to the first view of either kind
+  // of session. The radiofax decoder listens to the second view of an ALE
+  // session.)
+  for (const auto& n : DecoderHost::candidatesFor(1300))
+    CHECK(n.rfind("ALE", 0) == 0 || n == "Akula" || n == "FAX" || n == "SSTV" || n == "TIME" || n == "DRM" || n == "Voice" ||
+          n == "Serial modem");
+  // Voice is the pipeline's to find (VoiceFinder); its old recogniser is for
+  // who chooses it.
+  CHECK(!has(DecoderHost::candidatesFor(2400), "Voice") && DecoderHost::choosable("Voice") && DecoderHost::choosable("Voice LSB"));
   // Radiofax from 500 to 1900 Hz, HFDL from 1800 Hz.
   CHECK(has(DecoderHost::candidatesFor(900), "FAX") && has(DecoderHost::candidatesFor(1700), "FAX"));
   CHECK(!has(DecoderHost::candidatesFor(400), "FAX") && !has(DecoderHost::candidatesFor(2400), "FAX"));
@@ -454,6 +461,174 @@ TEST(pipeline_decodes_3g_and_4g_ale) {
   CHECK(has(textOf(r, "ALE 4G", 7016000, 300), "received intact"));
 }
 
+TEST(pipeline_keeps_a_markers_morse_speed) {
+  // A marker with "decode only with CW" on a station that sends, pauses 18 s
+  // (longer than the detector holds a keyed station) and sends again: both
+  // read, and the speed its decoder learnt is reported for the marker.
+  const double rate = 62500, sig = 0.003;
+  testing::IqScene sc(rate, 60);
+  morse::SynthConfig mc;
+  mc.sampleRate = 12000;
+  mc.toneHz = 1500;
+  mc.wpm = 22;
+  mc.seed = 8;
+  const auto first = morse::synthesize("CQ CQ DE LZ1ABC LZ1ABC K", mc);
+  mc.seed = 9;
+  const auto second = morse::synthesize("OK1XYZ DE LZ1ABC 5NN TU K", mc);
+  const double len = static_cast<double>(first.samples.size()) / 12000;
+  sc.addUsbAudio(scaled(first.samples, sig), 12000, 6000 - 1500, 0.5);
+  sc.addUsbAudio(scaled(second.samples, sig), 12000, 6000 - 1500, 0.5 + len + 18.0);
+  sc.addNoiseInBand(20 * std::log10(sig) - 15, 2500, 31);
+  Pipeline::Config cfg;
+  auto rules = std::make_shared<std::vector<DecodeRule>>();
+  rules->push_back({kCentre + 6000 - 1500, kCentre + 6000 + 1500, "CW", "m1", 0});
+  cfg.decoders.rules = rules;
+  std::vector<std::pair<std::string, double>> speeds;
+  cfg.decoders.markerTiming = [&](const std::string& m, double wpm) { speeds.push_back({m, wpm}); };
+  const Run r = runPipeline(sc, kCentre, 0.05, cfg);
+  const std::string text = textOf(r, "CW", kCentre + 6000, 100);
+  std::printf("    %s\n", text.c_str());
+  for (const auto& [m, w] : speeds) std::printf("    marker %s: %.1f WPM\n", m.c_str(), w);
+  // (The first letter after a pause longer than the detector's hold may be
+  // lost: the new emission is reported a moment after the keying resumes.)
+  CHECK(has(text, "LZ1ABC LZ1ABC") && has(text, "XYZ DE LZ1ABC 5NN"));
+  CHECK(!speeds.empty() && speeds.front().first == "m1" && std::fabs(speeds.front().second - 22) < 4);
+}
+
+// A lock on a Morse station (the user's "Lock" on its emission): one decoder
+// for good on the lock's frequency. The station sends, is silent for longer
+// than any decoder is otherwise kept (kParkSeconds), and comes back with a
+// message too short for a new decoder's gate ("R 5NN K"): the lock reads it,
+// nothing between, every piece is the lock's, and its speed is reported.
+TEST(pipeline_lock_reads_its_station_after_a_long_silence) {
+  const double rate = 62500, sig = 0.003, fs = 12000;
+  const double pause = 100.0;
+  morse::SynthConfig mc;
+  mc.sampleRate = fs;
+  mc.toneHz = 1500;
+  mc.wpm = 22;
+  mc.seed = 8;
+  const auto first = morse::synthesize("CQ CQ DE LZ1ABC LZ1ABC K", mc);
+  mc.seed = 9;
+  const auto second = morse::synthesize("R 5NN K", mc);
+  const double len1 = static_cast<double>(first.samples.size()) / fs, len2 = static_cast<double>(second.samples.size()) / fs;
+  const double back = 1.0 + len1 + pause;
+  testing::IqScene sc(rate, 128);  // (a length the scene's transforms take)
+  CHECK(back + len2 + 3.0 < 128);
+  sc.addUsbAudio(scaled(first.samples, sig), fs, 6000 - 1500, 1.0);
+  sc.addUsbAudio(scaled(second.samples, sig), fs, 6000 - 1500, back);
+  sc.addNoiseInBand(20 * std::log10(sig) - 15, 2500, 31);
+  auto run = [&](bool locked, std::vector<std::pair<std::string, double>>* speeds) {
+    Pipeline::Config cfg;
+    if (locked) {
+      cfg.decoders.locks = std::make_shared<std::vector<DecodeLock>>(std::vector<DecodeLock>{{"l1", kCentre + 6000, 0, "CW"}});
+      cfg.decoders.lockTiming = [speeds](const std::string& l, double wpm) { speeds->push_back({l, wpm}); };
+    }
+    return runPipeline(sc, kCentre, 0.05, cfg);
+  };
+  std::vector<std::pair<std::string, double>> speeds;
+  const Run r = run(true, &speeds);
+  std::string text, between;
+  bool allLocked = true, labelled = false;
+  for (const auto& d : r.decodes) {
+    if (std::fabs(d.freqHz - kCentre - 6000) > 200) continue;
+    std::printf("    %.1f s %s [%s] lock %s\n", d.utc - kT0, d.decoder.c_str(), d.text.c_str(), d.lock.c_str());
+    allLocked = allLocked && d.decoder == "CW" && d.lock == "l1";
+    labelled = labelled || (d.first && d.emissionId != 0);
+    text += d.text + " ";
+    if (d.utc - kT0 > 1.0 + len1 + 6.0 && d.utc - kT0 < back - 1.0) between += d.text;
+  }
+  for (const auto& [l, w] : speeds) std::printf("    lock %s: %.1f WPM\n", l.c_str(), w);
+  CHECK(has(text, "LZ1ABC LZ1ABC"));
+  CHECK(has(text, "5NN"));
+  CHECK(between.empty());
+  CHECK(allLocked && labelled);
+  CHECK(!speeds.empty() && speeds.front().first == "l1" && std::fabs(speeds.front().second - 22) < 4);
+  // (Without the lock, a new decoder hears the short message: printed, for
+  // comparison.)
+  std::printf("    without the lock: [%s]\n", textOf(run(false, nullptr), "CW", kCentre + 6000, 200).c_str());
+}
+
+// A lock reads only emissions in its band: a Morse station 400 Hz away gets
+// a session of its own and is read there, not by the lock.
+TEST(pipeline_lock_leaves_what_is_not_in_its_band) {
+  const double rate = 62500, sig = 0.003, fs = 12000;
+  morse::SynthConfig mc;
+  mc.sampleRate = fs;
+  mc.toneHz = 1500;
+  mc.wpm = 24;
+  mc.seed = 3;
+  const auto cq = morse::synthesize("CQ CQ DE DL2XYZ DL2XYZ PSE K", mc);
+  testing::IqScene sc(rate, 20);
+  sc.addUsbAudio(scaled(cq.samples, sig), fs, 6400 - 1500, 1.0);  // 400 Hz above the lock
+  sc.addNoiseInBand(20 * std::log10(sig) - 15, 2500, 5);
+  Pipeline::Config cfg;
+  cfg.decoders.locks = std::make_shared<std::vector<DecodeLock>>(std::vector<DecodeLock>{{"l1", kCentre + 6000, 0, "CW"}});
+  const Run r = runPipeline(sc, kCentre, 0.05, cfg);
+  std::string text;
+  bool lockRead = false;
+  for (const auto& d : r.decodes) {
+    if (std::fabs(d.freqHz - kCentre - 6400) > 100) continue;
+    text += d.text + " ";
+    lockRead = lockRead || !d.lock.empty();
+  }
+  std::printf("    [%s]\n", text.c_str());
+  CHECK(has(text, "DL2XYZ") && !lockRead);
+}
+
+TEST(pipeline_decodes_a_3g_burst_over_a_morse_station) {
+  // A 3G BW0 call over a Morse station inside its band (the wiki's real
+  // burst lay over a narrower signal): it was absorbed into the carrier's
+  // emission for a moment and never decoded. A burst is an emission of its
+  // own; the station's emission goes on.
+  namespace ale = navtex::ale;
+  const double rate = 62500, sig = 0.003;
+  testing::IqScene sc(rate, 32);
+  ale::AleChannel ch;
+  ch.sampleRate = 12000;
+  // A Morse station already read (its decoder won) at the burst's 1500 Hz.
+  morse::SynthConfig mc;
+  mc.sampleRate = 12000;
+  mc.toneHz = 1500;
+  mc.amplitude = 0.5;
+  mc.wpm = 20;
+  mc.seed = 5;
+  sc.addUsbAudio(scaled(morse::synthesize("CQ CQ DE LZ1ABC LZ1ABC K CQ CQ DE LZ1ABC LZ1ABC K", mc).samples, sig), 12000, -8000 - 1800, 0.2);
+  sc.addUsbAudio(scaled(ale::synthBw0(ale::leCall(12, 2, 5, 3), ch).samples, sig), 12000, -8000 - 1800, 8.0);
+  sc.addNoiseInBand(20 * std::log10(sig) - 15, 2500, 17);
+  const Run r = runPipeline(sc, 7000000);
+  for (const auto& d : r.decodes) std::printf("    %s %+.0f: %s\n", d.decoder.c_str(), d.freqHz - 7000000, d.text.c_str());
+  CHECK(has(textOf(r, "ALE 3G", 6992000, 300), "LE_Call"));
+  CHECK(has(textOf(r, "CW", 6991700, 100), "LZ1ABC"));
+}
+
+TEST(pipeline_decodes_ft8_and_ft4_with_the_clock_seconds_off) {
+  // A PC without internet has a clock seconds off, and the IQ arrives late:
+  // a real recording had every FT8 signal 4.5 s after the slot start by its
+  // clock (none decoded before the slots got margins). Here: FT8 4.5 s late
+  // and 4 s early, FT4 2.3 s late. Each decoded once, at its real time.
+  const double rate = 62500, sig = 0.003;
+  testing::IqScene sc(rate, 50);
+  sc.addUsbAudio(scaled(testing::ftxAudio("CQ K1ABC FN42", 1200, false), sig * 0.3), 12000, 14074000 - kCentre, 15 + 0.5 + 4.0);
+  sc.addUsbAudio(scaled(testing::ftxAudio("CQ W2XYZ EM10", 1600, false), sig * 0.3), 12000, 14074000 - kCentre, 30 + 0.5 - 4.5);
+  sc.addUsbAudio(scaled(testing::ftxAudio("CQ DL1ABC JO62", 1000, true), sig * 0.3), 12000, 14080000 - kCentre, 7.5 + 0.5 + 1.8);
+  sc.addNoiseInBand(20 * std::log10(sig) - 15, 2500, 21);
+  const Run r = runPipeline(sc, kCentre);
+  auto count = [&](const char* decoder, const char* text, double startS) {
+    int n = 0;
+    for (const auto& d : r.decodes) {
+      if (d.decoder != decoder || d.text != text) continue;
+      ++n;
+      if (std::fabs(d.utc - (kT0 + startS)) > 0.3) std::printf("    %s at %+.2f s, sent at %.2f s\n", text, d.utc - kT0, startS);
+      CHECK(std::fabs(d.utc - (kT0 + startS)) < 0.3);
+    }
+    return n;
+  };
+  CHECK(count("FT8", "CQ K1ABC FN42", 19.5) == 1);
+  CHECK(count("FT8", "CQ W2XYZ EM10", 26.0) == 1);
+  CHECK(count("FT4", "CQ DL1ABC JO62", 9.8) == 1);
+}
+
 TEST(ftx_decoder_stops_at_50_messages_per_slot) {
   // A busy band: 60 FT8 signals in one slot. ft8_lib's demo loop, which the
   // decoder follows, used to spin forever on the 51st different message.
@@ -533,8 +708,23 @@ TEST(pipeline_decodes_nothing_from_signals_of_other_modes) {
   }
   sc.addNoiseInBand(20 * std::log10(sig) - 20, 2500, 12);
   const Run r = runPipeline(sc, 7100000);
-  for (const auto& d : r.decodes) std::printf("    false decode %s at %+.0f Hz: %s\n", d.decoder.c_str(), d.freqHz - 7100000, d.text.c_str());
-  CHECK(r.decodes.empty());
+  // (The telegraphs are named as such, with their rates, and the eight tones of
+  // 125 Bd, 250 Hz apart, as ALE's, whose waveform they are: nothing is read.)
+  int telegraphs = 0, others = 0;
+  for (const auto& d : r.decodes) {
+    const double at = d.freqHz - 7100000;
+    bool right = false;
+    for (std::size_t i = 0; i < std::size(fsks); ++i) {
+      char want[32];
+      std::snprintf(want, sizeof want, "F1B %.4g Bd", fsks[i].first);
+      right = right || (d.decoder == "F1B" && std::fabs(at + 100000 - 12000.0 * static_cast<double>(i)) < 60 && has(d.text, want));
+    }
+    const bool ale = d.decoder == "ALE 2G" && std::fabs(at + 100000 - 12000.0 * 9) < 60 && has(d.text, "could not be read");
+    if (ale) continue;
+    right ? ++telegraphs : ++others;
+    if (!right) std::printf("    false decode %s at %+.0f Hz: %s\n", d.decoder.c_str(), at, d.text.c_str());
+  }
+  CHECK(others == 0 && telegraphs >= 5);
   CHECK(r.emissions.size() >= 10);
 }
 
@@ -613,6 +803,32 @@ TEST(text_gate_on_real_decodes) {
   CHECK(looksLikeTraffic("38271 59302 11847 92035 66120 40917 "));  // coded groups
   CHECK(looksLikeTraffic("K7RTA V2BQ4 HZ8XD 5FG2K 0PRT1 AQ9ZM "));  // mixed groups of five
   CHECK(looksLikeTraffic("EA8A TO M 8A TEST HA8A HA8A TEST IA8A HA8A TEST "));  // contest calls, repeated
+  // A contest caller's whole exchange: its call twice and the report, run
+  // into the serial number (a user's 40 m recording of 2026-11-29); and a
+  // run station's CQ, mostly short characters.
+  CHECK(looksLikeTraffic("3 N IP9M T IPG IPM IP9M IP9M 5NN15 TN E A "));
+  CHECK(looksLikeTraffic("CQ II1X TEST CQ II1X TEST CQ II1X "));
+  // "ENN" (5NN made shorter) counts, but is no strong word: noise makes it.
+  CHECK(!looksLikeTraffic("ENN E T N A ENN E T TE N "));
+  // Naval Morse: a station's five-figure groups in one short emission, and
+  // a call-up with its procedure words (a user's recordings of 2026-12-01).
+  CHECK(looksLikeTraffic("D599 25785 30547 03674 32261 "));
+  CHECK(looksLikeTraffic("VVV RMX RMXRMX DE UCTA5 UCT S QSA ? "));
+  CHECK(!looksLikeTraffic("25785 30547 T E "));
+  CHECK(!looksLikeTraffic("AKOWGG/RWA O/9M ABNQ3XA,EMFEBNY TRA AGG JK5DANCCY7C5AHA T N "));
+  // A call read clean in four words (a user's recording), and what is not.
+  CHECK(looksLikeTraffic("CQ F4AIF F4AIF TEST "));
+  CHECK(looksLikeTraffic("F4AIF F4AIF TEST "));
+  CHECK(!looksLikeTraffic("CQ F4AIF TEST "));
+  CHECK(!looksLikeTraffic("F4AIF F4AIF TU "));
+  CHECK(!looksLikeTraffic("CQ F4AIF F4AIF XQZT "));
+  // Five-figure groups with a misread figure, then the station's short
+  // procedure words (a user's 5066 kHz recording): Morse on a keyed tone.
+  CHECK(looksLikeKeyedText("4A M02 40862 57046 0TO616 53874 22636 26122 7432WA W M 02IA "));
+  CHECK(looksLikeKeyedText("53874 22636 26122 7432WA W M 02IA N Y W KTE R 853 K E E "));
+  // Without the groups, such words are what random keying makes.
+  CHECK(!looksLikeKeyedText("4A M02 0TO616 7432WA W M 02IA N Y W KTE R 853 K E E "));
+  CHECK(!looksLikeKeyedText("53874 22636 7432WA W M 02IA N Y W KTE R 853 K E E "));
   // ... a THROB signal through the Morse decoder does not, though "ET1N"
   // and "OR1N" are shaped like callsigns.
   CHECK(!looksLikeTraffic("NO0EO9<AR>ET1N@O*H5HEYN\"O<HH>INT <HH>ENTTLFZ0ND8TOTNOH;OR1N/TNT ETNO1N45MTTTTOHV "));
@@ -844,7 +1060,8 @@ TEST(demo_band_is_found_and_decoded) {
     }
     p.flush();
   }
-  for (const char* want : {"NAVTEX", "RTTY 45.45/170", "CW", "PSK31", "ALE 2G", "FT8", "FT4", "DSC", "HFDL", "FAX", "SSTV", "Akula", "4:3 code"}) {
+  for (const char* want : {"NAVTEX", "RTTY 45.45/170", "CW", "PSK31", "ALE 2G", "FT8", "FT4", "DSC", "HFDL", "FAX", "SSTV", "Akula", "4:3 code",
+                           "STANAG 4285"}) {
     if (!labels.count(want)) std::printf("    missing: %s\n", want);
     CHECK(labels.count(want) == 1);
   }
@@ -870,4 +1087,158 @@ TEST(demo_band_is_found_and_decoded) {
     CHECK(im.width == 1810 && im.height >= 60 && im.linesPerMinute == 120 && im.phased);
   }
   CHECK(testing::demoFrequencyList().find("8390.0 STANAG 4285") != std::string::npos);
+}
+
+// More Morse stations than sessions, as on a contest band: the band service
+// gives each a Morse decoder of its own beyond maxSessions (the user's 40 m
+// recordings of 2026-11-29 had more stations on the air than sessions, and
+// a quarter of the strong ones' pieces never got one).
+TEST(pipeline_decodes_more_morse_stations_than_sessions) {
+  const double rate = 62500, sig = 0.003, fs = 12000;
+  const int secs = 40;
+  testing::IqScene sc(rate, secs);
+  morse::SynthConfig mc;
+  mc.sampleRate = fs;
+  mc.toneHz = 700;
+  mc.wpm = 28;
+  const char* calls[] = {"DL1ABC", "OK1XYZ", "HA8QQ", "LZ2KV", "SP9NN", "UR5ZZ"};
+  // (Clear of the FT8 and FT4 sub-bands at 14074 and 14080 kHz, which are
+  // decoded as such.)
+  const double offsets[] = {-24000, -17000, -10000, 6000, 13000, 20000};
+  for (int k = 0; k < 6; ++k) {
+    const std::string text = std::string("CQ TEST ") + calls[k] + " " + calls[k] + " TEST   CQ TEST " + calls[k] + " " +
+                             calls[k] + " TEST   CQ TEST " + calls[k] + " " + calls[k] + " TEST";
+    sc.addUsbAudio(scaled(morse::synthesize(text, mc).samples, sig), fs, offsets[k] - 700, 1.0 + 0.3 * k);
+  }
+  sc.addNoiseInBand(20 * std::log10(sig) - 20, 2500, 7);
+  Pipeline::Config cfg;
+  cfg.decoders.maxSessions = 2;
+  const Run r = runPipeline(sc, kCentre, 0.05, cfg);
+  for (int k = 0; k < 6; ++k) {
+    const std::string t = textOf(r, "CW", kCentre + offsets[k]);
+    std::printf("    %s: [%s]\n", calls[k], t.c_str());
+    CHECK(has(t, calls[k]) && has(t, "TEST"));
+  }
+}
+
+// A station's transmission broken by its pauses into emissions: the first
+// too short for its Morse decoder to pass alone ("CQ TEST"), the decoder
+// carried on in the next one, where it passes. The first emission gets its
+// own text then, as its identification, not only the one it passed in.
+TEST(pipeline_labels_every_piece_of_a_morse_station) {
+  const double rate = 62500, sig = 0.003, fs = 12000;
+  const int secs = 40;
+  testing::IqScene sc(rate, secs);
+  morse::SynthConfig mc;
+  mc.sampleRate = fs;
+  mc.toneHz = 700;
+  mc.wpm = 25;
+  sc.addUsbAudio(scaled(morse::synthesize("CQ TEST", mc).samples, sig), fs, 5000 - 700, 1.0);
+  sc.addUsbAudio(scaled(morse::synthesize("DL1ABC DL1ABC TEST DL1ABC 5NN 15 TU DL1ABC TEST", mc).samples, sig), fs, 5000 - 700, 12.0);
+  sc.addNoiseInBand(20 * std::log10(sig) - 20, 2500, 9);
+  const Run r = runPipeline(sc, kCentre);
+  std::map<uint64_t, std::string> byEmission;
+  for (const auto& d : r.decodes)
+    if (d.decoder == "CW" && std::fabs(d.freqHz - kCentre - 5000) < 100) byEmission[d.emissionId] += d.text + " ";
+  for (const auto& [id, t] : byEmission) std::printf("    emission %llu: [%s]\n", static_cast<unsigned long long>(id), t.c_str());
+  // Two emissions, each with text: the first holds "CQ TEST".
+  CHECK(byEmission.size() >= 2);
+  bool first = false;
+  for (const auto& [id, t] : byEmission) first = first || (has(t, "CQ") && has(t, "TEST") && !has(t, "DL1ABC"));
+  CHECK(first);
+  CHECK(has(textOf(r, "CW", kCentre + 5000), "DL1ABC"));
+}
+
+// A weak station sending letter groups with Cyrillic letters in them (as on a
+// user's recording of 2026-12-14, 5066 kHz): no word in it is known, its
+// timing alone says that it is Morse; and its letters of two bytes (UTF-8)
+// come out whole.
+TEST(pipeline_decodes_weak_letter_groups_by_their_timing) {
+  const double rate = 62500, sig = 0.003, fs = 12000;
+  testing::IqScene sc(rate, 60);
+  morse::SynthConfig mc;
+  mc.sampleRate = fs;
+  mc.toneHz = 700;
+  mc.wpm = 20;
+  mc.jitter = 0.06;
+  mc.dahRatio = 3.1;
+  const std::string sha = "\xD0\xA8", che = "\xD0\xA7", yu = "\xD0\xAE", ya = "\xD0\xAF";
+  const std::string sent = "OLEVI FDP" + che + "H " + ya + "RPW" + ya + " N" + sha + "MNF GSMNO P" + che + "EKU ZMZKO TCEQV M" + yu + "KDB " + sha + "AMNR TBKKN QWLCJ";
+  sc.addUsbAudio(scaled(morse::synthesize(sent, mc).samples, sig), fs, 5000 - 700, 1.0);
+  sc.addNoiseInBand(20 * std::log10(sig) + 2, 2500, 9);  // 2 dB over the signal, in 2500 Hz
+  const Run r = runPipeline(sc, kCentre);
+  std::string text;
+  for (const auto& d : r.decodes)
+    if (d.decoder == "CW" && std::fabs(d.freqHz - kCentre - 5000) < 100) text += d.text + " ";
+  std::printf("    [%s]\n", text.c_str());
+  CHECK(has(text, "OLEVI"));
+  CHECK(has(text, ya + "RPW" + ya));
+  CHECK(has(text, sha + "AMNR"));
+  for (std::size_t i = 0; i < text.size(); ++i)  // every first byte with its second, none alone
+    if (static_cast<unsigned char>(text[i]) >= 0x80) {
+      CHECK(text[i] == '\xD0' && i + 1 < text.size() && (static_cast<unsigned char>(text[i + 1]) & 0xC0) == 0x80);
+      ++i;
+    }
+}
+
+// Interference near the receiver: a comb of steady lines every 8 kHz (as on
+// the user's recordings, 600 Hz off the multiples) is learnt and its lines
+// labelled "Interference"; a Morse station between them is decoded, and is
+// no line of it.
+TEST(pipeline_labels_a_comb_of_interference) {
+  const double rate = 62500, sig = 0.003, fs = 12000;
+  testing::IqScene sc(rate, 40);
+  // kCentre 14080000: lines at 8000 k + 600 Hz within the span.
+  std::vector<double> lines;
+  for (double f = 8000.0 * std::ceil((kCentre - 26000) / 8000.0) + 600; f < kCentre + 26000; f += 8000.0)
+    if (std::fabs(f - kCentre) > 1500) lines.push_back(f);
+  for (double f : lines) sc.addCarrier(f - kCentre, sig, 0.0, 40.0);
+  morse::SynthConfig mc;
+  mc.sampleRate = fs;
+  mc.toneHz = 700;
+  mc.wpm = 24;
+  const double cw = kCentre + 4600;  // midway between two lines (14084.6 kHz)
+  sc.addUsbAudio(scaled(morse::synthesize("CQ TEST DL1ABC DL1ABC TEST   CQ TEST DL1ABC DL1ABC TEST   CQ TEST DL1ABC", mc).samples, sig), fs,
+                 cw - kCentre - 700, 2.0);
+  sc.addNoiseInBand(20 * std::log10(sig) - 25, 2500, 9);
+  Pipeline::Config cfg;
+  auto model = std::make_shared<InterferenceModel>();
+  cfg.decoders.interference = model;
+  const Run r = runPipeline(sc, kCentre, 0.05, cfg);
+  int labelled = 0;
+  for (double f : lines) {
+    const bool on = !textOf(r, "Interference", f, 20).empty();
+    std::printf("    line %.3f kHz: %s\n", f / 1e3, on ? "interference" : "-");
+    labelled += on;
+  }
+  const auto combs = model->combs();
+  for (const auto& c : combs) std::printf("    %s\n", InterferenceModel::describe(c).c_str());
+  CHECK(combs.size() == 1 && static_cast<std::size_t>(labelled) == lines.size());
+  const std::string t = textOf(r, "CW", cw);
+  std::printf("    Morse: [%s]\n", t.c_str());
+  CHECK(has(t, "DL1ABC") && textOf(r, "Interference", cw, 100).empty());
+}
+
+TEST(pipeline_names_an_am_station) {
+  // A broadcaster (carrier and speech on both sides): one emission, named
+  // AM with its carrier; neither sideband is taken for SSB voice.
+  const double rate = 62500;
+  testing::IqScene sc(rate, 30);
+  sc.addNoiseInBand(-60, 3000, 5);
+  const auto speech = testing::speechLikeAudio(28, 3);
+  const double sp = std::sqrt(testing::meanPower(speech));
+  sc.addCarrier(10000, 0.02, 0.5, 30);
+  sc.addDsbAudio(speech, 12000, 10000, 1.0, 0.006 / sp);
+  const Run r = runPipeline(sc, kCentre);
+  const double carrier = kCentre + 10000;
+  const std::string am = textOf(r, "AM", carrier, 50);
+  std::printf("    AM: [%s]\n", am.c_str());
+  CHECK(has(am, "AM broadcast") && has(am, "14090.00 kHz"));
+  bool named = false;
+  for (const auto& [id, e] : r.emissions) {
+    if (e.carrierHz > 0 && r.labels.at(id) == "AM") named = true;
+    // (Voice only in what ended before the station was found.)
+    if (r.labels.at(id) == "Voice") CHECK(e.endUtc < kT0 + 12);
+  }
+  CHECK(named);
 }

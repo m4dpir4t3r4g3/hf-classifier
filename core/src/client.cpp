@@ -38,6 +38,10 @@ Client::~Client() { disconnect(); }
 bool Client::connect(const std::string& host, uint16_t port, int timeoutMs, std::string* error) {
   disconnect();
   if (!ws_.connect(host, port, "/", timeoutMs, error)) return false;
+  // A frozen SDRconnect, or a connection dropped on the way, never closes
+  // the socket: a ping after 5 s of quiet, given up after 30 s of silence
+  // (and then connected afresh by the caller).
+  ws_.setKeepalive(pingSeconds_, deadSeconds_);
   {
     std::lock_guard<std::mutex> lock(mu_);
     props_.clear();

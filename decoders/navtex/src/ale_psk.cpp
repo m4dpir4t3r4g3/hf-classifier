@@ -37,6 +37,7 @@ int fixedLength(PskWaveform w) {
     case PskWaveform::Bw1: return 576;
     case PskWaveform::DeepWale: return 448;
     case PskWaveform::FastWale: return 160;
+    case PskWaveform::Bw5: return 576;
   }
   return 0;
 }
@@ -49,6 +50,7 @@ const char* waveformName(PskWaveform w) {
     case PskWaveform::Bw1: return "BW1";
     case PskWaveform::DeepWale: return "Deep WALE";
     case PskWaveform::FastWale: return "Fast WALE";
+    case PskWaveform::Bw5: return "BW5";
   }
   return "?";
 }
@@ -83,6 +85,7 @@ struct AlePskReceiver::Job {
   bool failedOnce = false;
   bool done = false;
   float qualitySum = 0;
+  std::vector<float> unitQuality;  // 3G: each Walsh symbol's best / total
 };
 
 AlePskReceiver::AlePskReceiver() : ring_(kRing) {
@@ -306,6 +309,7 @@ void AlePskReceiver::start(Ref& detected) {
   switch (j.wf) {
     case PskWaveform::Bw0:
     case PskWaveform::Bw1:
+    case PskWaveform::Bw5:  // (only named after the data; detected as BW1)
       j.dataStart = len;
       j.exceptionalDone = true;
       job3g_ = std::move(job);
@@ -461,10 +465,51 @@ void AlePskReceiver::runJob() {
           if (!available(k0 + 63)) break;
           int scr[64];
           for (int c = 0; c < 64; ++c) scr[c] = k3gPn[(64 * j.unit + c) % 256];
-          j.qualitySum += walshSymbol(y, j.taps, j.delay, j.h, k0, scr, j.soft);
+          const float q = walshSymbol(y, j.taps, j.delay, j.h, k0, scr, j.soft);
+          j.qualitySum += q;
+          j.unitQuality.push_back(q);
           ++j.unit;
         }
         if (j.unit < symbols) break;
+        // Local change (SDRconnect_classifier): real bursts with BW1's
+        // preamble (STANAG 4538 traffic, 2026-11) carry Walsh-coded data that
+        // ends after 16, 24 or 25 symbols; a BW1's has 36, and decoding the
+        // noise after a shorter one as BW1 data only ever failed ("too weak
+        // or damaged" at 25 dB). A symbol's best / total is about 0.2 on
+        // noise and 0.8 to 1 on a clean burst: data of length L is where the
+        // 8 symbols before L (and symbol L - 1 itself) are clearly Walsh
+        // symbols and the 8 after L are not. BW5 (fast link set-up) has 1600
+        // data symbols, 25 Walsh symbols; the coding of these is not in the
+        // public standards this receiver follows, so they are named, not read.
+        if (j.wf == PskWaveform::Bw1) {
+          const std::vector<float>& q = j.unitQuality;
+          auto mean = [&](int a, int b) {
+            float s = 0.0f;
+            for (int i = a; i < b; ++i) s += q[static_cast<std::size_t>(i)];
+            return s / static_cast<float>(b - a);
+          };
+          int length = 0;
+          for (int L : {25, 24, 16})
+            if (mean(L - 8, L) >= 0.5f && q[static_cast<std::size_t>(L - 1)] >= 0.5f && mean(L, std::min(L + 8, symbols)) < 0.35f) {
+              length = L;
+              break;
+            }
+          if (length > 0) {
+            PskBurst b = burst(false);
+            b.recognised = true;
+            b.quality = mean(0, length);
+            if (length == 25) {
+              b.waveform = PskWaveform::Bw5;
+              b.description = "3G BW5 burst (STANAG 4538 fast link set-up): BW1's preamble and 25 Walsh symbols of data; its coding is not public, not decoded";
+            } else {
+              b.description = "3G burst with BW1's preamble but " + std::to_string(length) +
+                              " Walsh symbols of data (a BW1 has 36): a STANAG 4538 waveform whose coding is not public, not decoded";
+            }
+            emit(b);
+            j.done = true;
+            break;
+          }
+        }
         const std::vector<int>& order = j.wf == PskWaveform::Bw0 ? bw0InterleaverOrder() : bw1InterleaverOrder();
         std::vector<float> coded(order.size());
         for (std::size_t f = 0; f < order.size(); ++f) coded[static_cast<std::size_t>(order[f])] = j.soft[f];

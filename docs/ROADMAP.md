@@ -94,6 +94,14 @@ Done (not released yet; CHANGELOG, Unreleased): 1, 2 and 3. Open: 4 and 5.
      queue with at most one or two at a time; transcripts stay on this PC;
    - expect modest accuracy on noisy HF SSB and a heavy processor load
      (to measure on the user's recordings);
+   - **done (2026-11, Unreleased)**: recognition of SSB voice, and
+     transcription of what the operator hears, started and stopped from
+     the UI (the user chose this over transcribing every voice emission:
+     the operator tunes until it is clear, then asks for it); `small`
+     quantised to q8_0 (264 MB) in the installer's component; ggml's CPU
+     variants loaded at run time; threads = fast cores less one. Still
+     open: AM and FM voice; one emission per SSB voice signal instead of
+     its formant fragments;
    - listening to voice traffic other than amateur radio and broadcasting,
      and recording or passing on its content, is restricted by law in many
      countries (secrecy of communications); the user decides what to
@@ -154,9 +162,13 @@ clips. 1.0 needs figures from live reception.
 - **Fading**: signal generators with fading (Watterson channel) for the
   tests and the benchmark. Today everything is tested in white noise only.
 - **Decide which known misses matter for 1.0**:
-  - a short burst over a longer signal is absorbed into it (`core/README.md`,
+  - a short burst over a longer signal was absorbed into it: done for strong
+    bursts (2026-12-04, not released), weak ones still are (`core/README.md`,
     Limitations). This affects ALE 3G bursts and is worth fixing;
-  - the first ~0.4 s of an emission is not decoded, so a CW call can lose its first letter;
+  - the first ~0.4 s of an emission: sessions replay 0.75 s from before they
+    start, and a Morse station's decoder carries over pauses (up to 15 s held,
+    90 s parked), so only a station's very first letter after a long silence
+    can be lost;
   - PSK10 and the PSK FEC variants; 3G data waveforms BW2-BW4 (later);
   - the definitions still missing (`docs/PLAN.md`, "What is still needed", item 2) for the modes they name.
 - **Check what was written from memory**: the FT8/FT4 dial frequencies against
@@ -164,12 +176,16 @@ clips. 1.0 needs figures from live reception.
   ITU-R M.493.
 
 Exit: a written report with per-mode figures on real signals, and every
-claim in the README backed by it or removed.
+claim in the README backed by it or removed. Started (2026-12-08, not
+released): `docs/FIGURES.md`, per family and per mode, from decodes that
+check themselves, Morse with real words and the hand labels; voice and
+broadcasting still have no truth.
 
 ## Phase 3: running for days
 
-- **Log size**: the SQLite log grows without limit. Add a retention setting
-  (keep N days, or N MB) with the old rows deleted in the background.
+- **Log size**: done (2026-12-02, not released): settings keep the log to
+  N days and N MB (2000 by default), the oldest deleted a few thousand rows
+  at a time, once a minute (`Store::trim`).
 - **Soak test**: 72 h on your PC with both tuners, watching memory, CPU, log
   size and dropped samples. A shorter version (hours, against the fake) can
   go into CI or run by hand before each release.
@@ -198,7 +214,9 @@ claim in the README backed by it or removed.
 - **Upgrade from 0.x**: install 1.0 over 0.3.0 and 0.4.0 in CI, checking
   that settings, markers and the log carry over (the log upgrade has a
   unit test; the installer path does not).
-- **Data that goes stale**: the shipped EiBi schedule is season B26. 1.0
+- **Data that goes stale**: done in part (2026-12-04, not released): the
+  Frequencies button and dialog say when the EiBi schedule loaded is of an
+  earlier season than now, and point to the download. The shipped EiBi schedule is season B26. 1.0
   should say when its lists are old and offer the download button.
 - **New version notice** (optional): tell the user when a newer release
   exists on GitHub, off by default or asked once.
@@ -211,6 +229,9 @@ claim in the README backed by it or removed.
   what each connection state means.
 - The web UI has no automated test. Add a few browser tests (both languages,
   phone width, the main windows) in CI with Playwright and Chromium.
+  Checked by hand on 2026-12-05 (the demo, both languages, 375 px wide,
+  every dialog): fixed the top bar overflowing, Settings' fields wider than
+  the dialog and the record button not hiding.
 - Go through the README and CHANGELOG and remove every "not yet tested"
   that 1.0 has made true, and keep the ones that are still true.
 
@@ -219,7 +240,9 @@ claim in the README backed by it or removed.
 | Version | Contents |
 |---|---|
 | 0.5.0 | Phase 1 fixes: works with a real SDRconnect |
-| 0.6.0 | log retention, recovery, the first figures from real recordings |
+| 0.6.0 | your own decoding rules (frequency windows, a marker's decoder) |
+| 0.7.0 | decodes Morse live; voice and AM recognised, voice transcription; log retention, recovery after a crash or a hung connection; the licence (GPL-3.0) |
+| 0.8.0 | locked frequencies; weak Morse, Morse nets and Morse on top of a modem; radars, DRM and wideband modems as one emission; the radio log; the first figures from real recordings (Phase 2): per-family precision and recall on the user's labelled recordings, every README claim backed by them or removed |
 | 0.9.0 | feature freeze: licence, signing (or the documented warning), upgrade test, user guide |
 | 1.0.0-rc | a week of use on your PC with no new bug that matters |
 | 1.0.0 | published as a normal release |

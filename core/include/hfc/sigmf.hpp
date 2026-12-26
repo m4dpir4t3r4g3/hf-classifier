@@ -1,10 +1,12 @@
 // Writes IQ recordings in SigMF (https://github.com/sigmf/SigMF, core
 // namespace v1.2): <base>.sigmf-data holds the samples as ci16_le, exactly as
-// SDRconnect sends them; <base>.sigmf-meta holds the sample rate and one
-// capture segment per stretch of contiguous samples (a new one after every
-// retune and every detected gap, with its centre frequency and UTC time).
+// SDRconnect sends them (or cf32_le, for a channel cut out of the band);
+// <base>.sigmf-meta holds the sample rate and one capture segment per stretch
+// of contiguous samples (a new one after every retune and every detected
+// gap, with its centre frequency and UTC time).
 #pragma once
 
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -25,14 +27,21 @@ class SigmfWriter {
     std::string hardware;     // core:hw
     std::string recorder;     // core:recorder
     std::string description;  // core:description
+    // "ci16_le" (the default) or "cf32_le" (full scale 1.0: a channel cut
+    // out of the band, whose weaker noise floor 16 bits would not keep).
+    std::string datatype = "ci16_le";
   };
 
   ~SigmfWriter();
   bool open(const std::string& basePath, const Global& g, std::string* error);
   bool isOpen() const { return data_ != nullptr; }
-  // Appends `pairs` IQ pairs. `newCapture` starts a capture segment (forced
-  // on the first call) at `centerHz` and `utc`.
+  // Appends `pairs` IQ pairs (converted if the datatype is the other one).
+  // `newCapture` starts a capture segment (forced on the first call) at
+  // `centerHz` and `utc`.
   bool write(const int16_t* iq, std::size_t pairs, bool newCapture, double centerHz, double utc);
+  bool write(const std::complex<float>* iq, std::size_t pairs, bool newCapture, double centerHz, double utc);
+  // Bytes in the data file so far.
+  uint64_t bytesWritten() const { return written_ * (global_.datatype == "cf32_le" ? 8u : 4u); }
   // A capture segment starting at an already written sample (e.g. where a
   // gap turned out to be); kept in order, replacing one at the same sample.
   void addCapture(uint64_t start, double centerHz, double utc);

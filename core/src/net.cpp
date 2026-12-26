@@ -197,6 +197,20 @@ void TcpSocket::setRecvTimeout(int ms) {
 #endif
 }
 
+int TcpSocket::waitReadable(int ms) {
+  if (!valid()) return -1;
+#ifdef _WIN32
+  fd_set rd;
+  FD_ZERO(&rd);
+  FD_SET(raw(fd_), &rd);
+  timeval tv{ms / 1000, (ms % 1000) * 1000};
+  const int r = ::select(0, &rd, nullptr, nullptr, &tv);
+#else
+  const int r = pollOne(raw(fd_), POLLIN, ms);
+#endif
+  return r > 0 ? 1 : r == 0 ? 0 : -1;
+}
+
 void TcpSocket::setNoDelay(bool on) {
   if (!valid()) return;
   int v = on ? 1 : 0;

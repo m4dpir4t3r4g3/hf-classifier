@@ -8,14 +8,24 @@
 ; offers its download page if not. The log and settings, in each user's
 ; %LOCALAPPDATA%\HF Classifier, are kept when uninstalling.
 ;
-;   makensis -DVERSION=0.6.0 -DBINDIR=<folder> -DREADME=<README.md> [-DOUTFILE=...] setup.nsi
+;   makensis -DVERSION=0.9.3 -DBINDIR=<folder> -DREADME=<README.md> [-DOUTFILE=...] setup.nsi
 ;
 ; Give BINDIR and README as absolute paths: makensis works in this
 ; script's folder. BINDIR holds HFClassifier.exe, hf_classifier.exe, sdrc_probe.exe and
-; sdrc_record.exe, built for 64-bit Windows. CMake's installer target
-; (cmake --build build --config Release --target installer) passes them.
+; sdrc_record.exe, built for 64-bit Windows, and whisper.cpp's libraries
+; (whisper.dll, ggml.dll, ggml-base.dll and the ggml-cpu-*.dll, one per
+; processor generation, the best of which is loaded at run time). CMake's
+; installer target (cmake --build build --config Release --target installer)
+; passes them.
 ;
-; Silent install: HFClassifier_Setup.exe /S [/DESKTOP=0|1] [/AUTOSTART=0|1] [/D=C:\path] (/D last).
+; With -DMODELDIR=<folder> holding ggml-small-q8_0.bin (Whisper small,
+; quantised to 8 bits, 264 MB) and ggml-silero-v5.1.2.bin (Silero VAD, 0.9
+; MB), the installer has the optional component "Voice transcription"
+; (ticked by default) that puts them in <program>\models; the release job
+; fetches them (CMake: -DHFC_MODEL_DIR=<folder>). Without it, no component:
+; the program says the model is missing when asked to transcribe.
+;
+; Silent install: HFClassifier_Setup.exe /S [/DESKTOP=0|1] [/AUTOSTART=0|1] [/VOICE=0] [/D=C:\path] (/D last).
 ; Silent uninstall: "C:\Program Files\HF Classifier\Uninstall.exe" /S
 
 ; This file is UTF-8 with a byte order mark: keep the mark. Without it
@@ -141,6 +151,8 @@ LangString SecMainDesc ${LANG_ENGLISH} "The program, its command-line tools (hf_
 LangString SecDesktopName ${LANG_ENGLISH} "Desktop shortcut"
 LangString SecDesktopDesc ${LANG_ENGLISH} "A shortcut on the desktop."
 LangString SecAutostartName ${LANG_ENGLISH} "Start with Windows"
+LangString SecVoiceName ${LANG_ENGLISH} "Voice transcription"
+LangString SecVoiceDesc ${LANG_ENGLISH} "The speech recognition model (Whisper small, 264 MB), for writing down what you hear when you ask for it. Without it everything else works."
 LangString SecAutostartDesc ${LANG_ENGLISH} "Start HF Classifier when you sign in to Windows, in the notification area, without opening its window."
 
 ; --- Bulgarian
@@ -168,12 +180,17 @@ LangString SecMainDesc ${LANG_BULGARIAN} "Програмата, инструме
 LangString SecDesktopName ${LANG_BULGARIAN} "Пряк път на работния плот"
 LangString SecDesktopDesc ${LANG_BULGARIAN} "Пряк път на работния плот."
 LangString SecAutostartName ${LANG_BULGARIAN} "Стартиране с Windows"
+LangString SecVoiceName ${LANG_BULGARIAN} "Транскрипция на глас"
+LangString SecVoiceDesc ${LANG_BULGARIAN} "Моделът за разпознаване на говор (Whisper small, 264 MB), за да се записва като текст чутото, когато поискате. Без него всичко останало работи."
 LangString SecAutostartDesc ${LANG_BULGARIAN} "HF класификаторът се стартира при влизане в Windows, в областта за уведомяване, без да отваря прозореца си."
 
 ; Closes a running HF Classifier as its Exit command does (it stops a
 ; headless SDRconnect it started and saves the log): WM_CLOSE to its window,
-; then up to 10 s to stop, then it is ended. hf_classifier.exe in a console
-; is not closed: if its file is in use, copying it asks to retry.
+; then up to 10 s to stop, then it is ended. Its worker, hf_classifier.exe,
+; has stopped before the window goes; if HFClassifier.exe has to be ended,
+; Windows ends the worker with it (they are in one job). hf_classifier.exe
+; started in a console is not closed: if its file is in use, copying it asks
+; to retry.
 !macro CloseRunning UN
 Function ${UN}CloseRunning
   FindWindow $0 "HFClassifierTray"
@@ -237,7 +254,13 @@ Section "$(SecMainName)" SecMain
   File "${BIN}\hf_classifier.exe"
   File "${BIN}\sdrc_probe.exe"
   File "${BIN}\sdrc_record.exe"
+  ; whisper.cpp, for voice transcription (needed by the programs to start).
+  File "${BIN}\whisper.dll"
+  File "${BIN}\ggml.dll"
+  File "${BIN}\ggml-base.dll"
+  File "${BIN}\ggml-cpu-*.dll"
   File "/oname=README.txt" "${READMEFILE}"
+  File "/oname=LICENSE.txt" "..\LICENSE"
   File "THIRD_PARTY_NOTICES.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -278,6 +301,19 @@ Section "$(SecDesktopName)" SecDesktop
   CreateShortcut "$DESKTOP\$(LinkName).lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
 SectionEnd
 
+!ifdef MODELDIR
+!ifdef NSIS_WIN32_MAKENSIS
+  !searchreplace MODELS "${MODELDIR}" "/" "\"
+!else
+  !define MODELS "${MODELDIR}"
+!endif
+Section "$(SecVoiceName)" SecVoice
+  SetOutPath "$INSTDIR\models"
+  File "${MODELS}\ggml-small-q8_0.bin"
+  File "${MODELS}\ggml-silero-v5.1.2.bin"
+SectionEnd
+!endif
+
 ; In the Startup folder of all users, so that the uninstaller removes it
 ; whoever runs it.
 Section /o "$(SecAutostartName)" SecAutostart
@@ -295,12 +331,22 @@ Section "-cleanup"
   ${IfNot} ${SectionIsSelected} ${SecAutostart}
     Delete "$SMSTARTUP\${LINK_EN}.lnk"
   ${EndIf}
+!ifdef MODELDIR
+  ${IfNot} ${SectionIsSelected} ${SecVoice}
+    Delete "$INSTDIR\models\ggml-small-q8_0.bin"
+    Delete "$INSTDIR\models\ggml-silero-v5.1.2.bin"
+    RMDir "$INSTDIR\models"
+  ${EndIf}
+!endif
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "$(SecMainDesc)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "$(SecDesktopDesc)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAutostart} "$(SecAutostartDesc)"
+!ifdef MODELDIR
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecVoice} "$(SecVoiceDesc)"
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; The finish page says what to do next, depending on whether SDRconnect
@@ -340,6 +386,13 @@ Function .onInit
   ${ElseIf} $0 == "1"
     !insertmacro SelectSection ${SecDesktop}
   ${EndIf}
+!ifdef MODELDIR
+  ; /VOICE=0 leaves out the voice transcription model (silent install).
+  ${GetOptions} $CMDLINE "/VOICE=" $0
+  ${If} $0 == "0"
+    !insertmacro UnselectSection ${SecVoice}
+  ${EndIf}
+!endif
   ${GetOptions} $CMDLINE "/AUTOSTART=" $0
   ${If} $0 == "0"
     !insertmacro UnselectSection ${SecAutostart}
@@ -356,7 +409,15 @@ Section "Uninstall"
   Delete "$INSTDIR\hf_classifier.exe"
   Delete "$INSTDIR\sdrc_probe.exe"
   Delete "$INSTDIR\sdrc_record.exe"
+  Delete "$INSTDIR\whisper.dll"
+  Delete "$INSTDIR\ggml.dll"
+  Delete "$INSTDIR\ggml-base.dll"
+  Delete "$INSTDIR\ggml-cpu-*.dll"
+  Delete "$INSTDIR\models\ggml-small-q8_0.bin"
+  Delete "$INSTDIR\models\ggml-silero-v5.1.2.bin"
+  RMDir "$INSTDIR\models"
   Delete "$INSTDIR\README.txt"
+  Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.txt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

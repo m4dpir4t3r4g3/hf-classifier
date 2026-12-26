@@ -29,7 +29,9 @@
 
 namespace navtex::ale {
 
-enum class PskWaveform : std::uint8_t { Bw0, Bw1, DeepWale, FastWale };
+// (Bw5: STANAG 4538's fast link set-up burst, recognised by its length
+// after BW1's preamble, not decoded. Local change (SDRconnect_classifier).)
+enum class PskWaveform : std::uint8_t { Bw0, Bw1, DeepWale, FastWale, Bw5 };
 const char* waveformName(PskWaveform w);
 
 struct PskBurst {
@@ -42,6 +44,12 @@ struct PskBurst {
   // to the standard. A burst corrupted on the way gives 6 or more.
   bool intact = false;
   bool text = false;      // 4G: a complete text message (in `description`)
+  // Local change (SDRconnect_classifier): not ok, but the burst's structure
+  // was recognised (a 3G burst with BW1's preamble whose Walsh-coded data
+  // ends after 16, 24 or 25 symbols: not a BW1, whose data is 36; BW5 has
+  // 25) and its coding is not in the public standards followed here; the
+  // `description` says what it is.
+  bool recognised = false;
   double snrDb = 0;       // in 3 kHz
   double offsetHz = 0;
   float quality = 0;      // 0..1

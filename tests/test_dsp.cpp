@@ -74,11 +74,12 @@ struct Found {
   uint64_t frames = 0;
 };
 
-Found detect(const testing::IqScene& sc, double centre, int* startedOut = nullptr) {
+Found detect(const testing::IqScene& sc, double centre, int* startedOut = nullptr,
+             const Detector::Config& cfg = Detector::Config()) {
   const auto iq = sc.render();
   const double rate = sc.sampleRate();
   Channelizer ch(rate);
-  Detector det(rate, ch.fftSize(), static_cast<double>(ch.hop()) / rate);
+  Detector det(rate, ch.fftSize(), static_cast<double>(ch.hop()) / rate, cfg);
   det.setCentre(centre, 0);
   Found f;
   det.setEmissionCallbacks([&](const Emission&) { ++f.started; }, nullptr,
@@ -200,7 +201,7 @@ TEST(detector_finds_and_measures_emissions) {
 TEST(detector_merges_tracks_that_grow_together) {
   // A carrier at 1000 Hz, another starting 2 s later at 1600 Hz (separate
   // emissions: they did not start together), then a wideband signal
-  // covering both: the two grow into one emission.
+  // covering both: they grow into one emission (the earliest).
   testing::IqScene sc(250000, 20);
   sc.addNoiseInBand(-60, 3000, 3);
   sc.addCarrier(1000, 0.01, 1, 15);
@@ -227,8 +228,10 @@ TEST(detector_merges_tracks_that_grow_together) {
   sc.addUsbAudio(wide, 12000, 0, 6);
   int started = 0;
   const Found f = detect(sc, 7e6, &started);
-  CHECK(started == 2);  // the second carrier was reported on its own first
-  CHECK(f.ended.size() == 2);
+  // The second carrier was reported on its own first, and the wide signal
+  // too (over the carriers it is a burst until seen for burstSeconds).
+  CHECK(started == 3);
+  CHECK(f.ended.size() == 3);
   int lasting = 0;
   for (const auto& e : f.ended)
     if (e.endUtc > 14) {
@@ -237,7 +240,15 @@ TEST(detector_merges_tracks_that_grow_together) {
       CHECK_NEAR(e.startUtc, 1.0, 0.5);
     }
   CHECK(lasting == 1);
+  // The two that ended early say which emission they became part of.
+  uint64_t whole = 0;
+  for (const auto& e : f.ended)
+    if (e.endUtc > 14) whole = e.id;
+  for (const auto& e : f.ended) CHECK(e.endUtc > 14 ? e.mergedInto == 0 : e.mergedInto == whole);
 }
+
+// The modem's level in detector_keeps_a_fading_weak_modem_whole.
+constexpr double kWeakModemGain = 0.0011;
 
 // Audio (12 kHz) of a serial-tone modem: random 8PSK at 2400 Bd, 35 %
 // root-raised cosine, on 1800 Hz (the shape of STANAG 4285 and
@@ -302,6 +313,221 @@ TEST(detector_sees_a_weak_wide_modem_as_one_emission) {
   int carriers = 0;
   for (int k = 0; k < 6; ++k) carriers += near(f, 7e6 - 10000 + 150.0 * k, 30) != nullptr;
   CHECK(carriers == 6);
+}
+
+// Emissions overlapping RF lo..hi: how many, and the widest.
+int piecesIn(const Found& f, double lo, double hi, const Emission** widest) {
+  int n = 0;
+  *widest = nullptr;
+  for (const auto& e : f.ended)
+    if (e.hiHz > lo && e.loHz < hi) {
+      ++n;
+      if (!*widest || e.occupiedHz() > (*widest)->occupiedHz()) *widest = &e;
+    }
+  return n;
+}
+
+TEST(detector_keeps_a_fading_weak_modem_whole) {
+  // As on the air (STANAG 4285 at 5161.9 kHz, 2026-11-29: 14 emissions for
+  // one minute of it): a serial modem a few dB above the noise, fading
+  // slowly. In single frames its bins come and go; without the slow layer
+  // it breaks into pieces. With it: one emission, as wide as the modem,
+  // lasting about as long.
+  testing::IqScene sc(62500, 30);
+  sc.addNoiseInBand(-60, 3000, 11);
+  // Two paths 1 ms apart, the second's gain swinging between -0.8 and 0.8:
+  // notches 1 kHz apart, up to 14 dB deep, moving across the band.
+  const auto m = serialModemAudio(26, 7);
+  std::vector<float> a(m.size());
+  for (std::size_t i = 0; i < m.size(); ++i) {
+    const double g = 0.8 * std::sin(2 * kPi * 0.08 * static_cast<double>(i) / 12000.0);
+    a[i] = m[i] + static_cast<float>(g) * (i >= 12 ? m[i - 12] : 0.0f);
+  }
+  const double lo = 7e6 + 10000 - 1200, hi = 7e6 + 10000 + 1200;
+  Detector::Config off;
+  off.slowSeconds = 0;
+  const Emission* w = nullptr;
+  sc.addUsbAudio(a, 12000, 10000 - 1800, 2.0, kWeakModemGain);
+  const int before = piecesIn(detect(sc, 7e6, nullptr, off), lo, hi, &w);
+  const Found f = detect(sc, 7e6);
+  const int after = piecesIn(f, lo, hi, &w);
+  std::printf("    pieces without the slow layer %d, with it %d\n", before, after);
+  CHECK(before >= 3);
+  CHECK(after == 1);
+  CHECK(w && w->occupiedHz() > 1800 && w->occupiedHz() < 3200);
+  CHECK(w && w->endUtc - w->startUtc > 20.0);
+}
+
+TEST(detector_slow_layer_leaves_speech_and_morse_alone) {
+  // Speech (strong and weak) and a crowd of Morse stations come and go from
+  // frame to frame: the slow layer accepts none of them, so the emissions
+  // are exactly those of the frames alone.
+  testing::IqScene sc(62500, 30);
+  sc.addNoiseInBand(-60, 3000, 5);
+  const auto speech = testing::speechLikeAudio(26, 3);
+  const double sp = std::sqrt(testing::meanPower(speech));
+  sc.addUsbAudio(speech, 12000, -20000, 2.0, 0.01 / sp);
+  sc.addUsbAudio(testing::speechLikeAudio(26, 8), 12000, -8000, 2.0, 0.0015 / sp);
+  const char* calls[] = {"CQ TEST SN5W SN5W", "PA1T 5NN 15", "TEST DL1ABC DL1ABC", "YO3FLP 5NN 28", "CQ CQ OK1XYZ TEST",
+                         "UA3AAA 599 16"};
+  for (int k = 0; k < 6; ++k) {
+    morse::SynthConfig mc;
+    mc.sampleRate = 12000;
+    mc.toneHz = 1000;
+    mc.amplitude = 0.004 * (1 + k % 3);
+    mc.wpm = 22 + 4 * k;
+    mc.seed = static_cast<uint32_t>(k + 1);
+    std::string text = calls[k];
+    for (int r = 0; r < 4; ++r) text += std::string(" ") + calls[k];
+    const auto cw = morse::synthesize(text, mc);
+    sc.addUsbAudio(cw.samples, 12000, 10000 + 180.0 * k - 1000, 1.0 + 0.7 * k);
+  }
+  Detector::Config off;
+  off.slowSeconds = 0;
+  const Found a = detect(sc, 7e6), b = detect(sc, 7e6, nullptr, off);
+  CHECK(a.ended.size() == b.ended.size());
+  CHECK(a.ended.size() > 6);
+  for (std::size_t i = 0; i < std::min(a.ended.size(), b.ended.size()); ++i) {
+    CHECK_NEAR(a.ended[i].loHz, b.ended[i].loHz, 0.01);
+    CHECK_NEAR(a.ended[i].hiHz, b.ended[i].hiHz, 0.01);
+    CHECK_NEAR(a.ended[i].endUtc, b.ended[i].endUtc, 1e-6);
+  }
+}
+
+TEST(detector_sees_an_am_station_as_one_emission) {
+  // A broadcaster: a carrier with speech on both sides of it. One emission,
+  // the carrier and both sidebands, with the carrier's frequency; not two
+  // voice emissions and a carrier.
+  testing::IqScene sc(62500, 30);
+  sc.addNoiseInBand(-60, 3000, 5);
+  const auto speech = testing::speechLikeAudio(28, 3);
+  const double sp = std::sqrt(testing::meanPower(speech));
+  sc.addCarrier(10000, 0.02, 0.5, 30);
+  sc.addDsbAudio(speech, 12000, 10000, 1.0, 0.006 / sp);
+  const Found f = detect(sc, 7e6);
+  const Emission* am = nullptr;
+  for (const auto& e : f.ended)
+    if (e.carrierHz > 0 && (!am || e.endUtc - e.startUtc > am->endUtc - am->startUtc)) am = &e;
+  CHECK(am != nullptr);
+  if (!am) return;
+  CHECK_NEAR(am->carrierHz, 7e6 + 10000, 20);
+  CHECK(am->endUtc - am->startUtc > 20);
+  CHECK(am->loHz < 7e6 + 10000 - 2000 && am->hiHz > 7e6 + 10000 + 2000);
+  CHECK(am->bandwidthHz() < 7000);
+  // Nothing else of its own in its band after it was found.
+  for (const auto& e : f.ended)
+    if (&e != am && e.centreHz > am->loHz && e.centreHz < am->hiHz) CHECK(e.endUtc < am->startUtc + 12);
+}
+
+TEST(detector_keeps_an_am_station_whole_through_a_brief_tone) {
+  // A tone in the programme, 2.3 kHz above the carrier, for a second: for a
+  // moment it looks like the next station's carrier, but it does not cut
+  // the station down (and its sidebands up into new emissions).
+  testing::IqScene sc(62500, 30);
+  sc.addNoiseInBand(-60, 3000, 5);
+  const auto speech = testing::speechLikeAudio(28, 3);
+  const double sp = std::sqrt(testing::meanPower(speech));
+  sc.addCarrier(10000, 0.02, 0.5, 30);
+  sc.addDsbAudio(speech, 12000, 10000, 1.0, 0.006 / sp);
+  sc.addCarrier(12300, 0.02, 18, 19);
+  const Found f = detect(sc, 7e6);
+  const Emission* am = nullptr;
+  for (const auto& e : f.ended)
+    if (e.carrierHz > 0 && (!am || e.endUtc - e.startUtc > am->endUtc - am->startUtc)) am = &e;
+  CHECK(am != nullptr);
+  if (!am) return;
+  CHECK(am->endUtc - am->startUtc > 20);
+  for (const auto& e : f.ended)
+    if (&e != am && e.centreHz > am->loHz && e.centreHz < am->hiHz) CHECK(e.startUtc < am->startUtc + 12);
+}
+
+TEST(detector_does_not_take_two_voices_round_a_carrier_for_am) {
+  // A carrier between two unrelated voices: their levels do not rise and
+  // fall together, so no AM station.
+  testing::IqScene sc(62500, 30);
+  sc.addNoiseInBand(-60, 3000, 5);
+  const auto a = testing::speechLikeAudio(28, 3), b = testing::speechLikeAudio(28, 8);
+  const double sp = std::sqrt(testing::meanPower(a));
+  sc.addCarrier(10000, 0.02, 0.5, 30);
+  sc.addUsbAudio(a, 12000, 10000, 1.0, 0.004 / sp);
+  sc.addUsbAudio(b, 12000, 7000, 1.0, 0.004 / sp);
+  const Found f = detect(sc, 7e6);
+  for (const auto& e : f.ended) CHECK(e.carrierHz == 0);
+  CHECK(f.ended.size() >= 3);
+}
+
+// A carrier with hum: lines at every 100 Hz either side that come and go with
+// the fading were forty emissions an hour on a user's receiver. One emission;
+// Morse stations beside a carrier, at any distance, stay.
+TEST(detector_takes_a_carriers_hum_as_its_own) {
+  for (const bool hum : {true, false}) {
+    testing::IqScene sc(62500, 40);
+    sc.addNoiseInBand(-70, 3000, 6);
+    sc.addCarrier(-5000, 0.01, 0.5, 39.5);
+    const double hz = 7e6 - 5000;
+    if (hum) {
+      // Each line of its own fading, 22 to 30 dB below the carrier.
+      for (int k = -5; k <= 5; ++k) {
+        if (k == 0) continue;
+        std::vector<float> a(12000 * 39);
+        for (std::size_t i = 0; i < a.size(); ++i) {
+          const double t = static_cast<double>(i) / 12000;
+          const double fade = 0.5 + 0.5 * std::sin(2 * kPi * (0.11 + 0.013 * k) * t + 1.7 * k);
+          a[i] = static_cast<float>(0.01 * std::pow(10.0, -(22.0 + std::abs(k)) / 20) * 1.4 * fade * std::sin(2 * kPi * (2000 + 100.0 * k) * t));
+        }
+        sc.addUsbAudio(a, 12000, -7000, 0.5);
+      }
+    } else {
+      int seed = 1;
+      for (const double at : {-340.0, 230.0, 470.0}) {
+        morse::SynthConfig mc;
+        mc.sampleRate = 12000;
+        mc.toneHz = 2000 + at;
+        mc.amplitude = 0.0012;
+        mc.wpm = 18 + 3 * seed;
+        mc.seed = static_cast<uint32_t>(seed++);
+        // (Not at once: tones that begin together are one signal's.)
+        sc.addUsbAudio(morse::synthesize("CQ TEST DL1ABC DL1ABC TEST CQ TEST DL1ABC DL1ABC TEST CQ TEST DL1ABC DL1ABC", mc).samples, 12000, -7000, 2.5 * seed - 4.0);
+      }
+    }
+    const Found f = detect(sc, 7e6);
+    int beside = 0, carrier = 0;
+    for (const auto& e : f.ended) {
+      const double off = e.centreHz - hz;
+      if (std::fabs(off) < 30) ++carrier;
+      else if (std::fabs(off) < 900 && e.endUtc - e.startUtc > (hum ? 0 : 8)) ++beside;
+    }
+    std::printf("    %s: %d on the carrier, %d beside it\n", hum ? "hum" : "three stations", carrier, beside);
+    CHECK(carrier == 1);
+    CHECK(hum ? beside <= 4 : beside == 3);
+  }
+}
+
+TEST(detector_holds_a_morse_station_through_a_pause) {
+  // An operator sends, listens for 9 s and sends again: one emission (its
+  // decoder keeps its tone and speed), not two; without the keyed hold, two.
+  testing::IqScene sc(62500, 32);
+  sc.addNoiseInBand(-60, 3000, 5);
+  morse::SynthConfig mc;
+  mc.sampleRate = 12000;
+  mc.toneHz = 1000;
+  mc.amplitude = 0.006;
+  mc.wpm = 22;
+  mc.seed = 3;
+  const auto a = morse::synthesize("CQ TEST DL1ABC DL1ABC TEST", mc);
+  const double len = static_cast<double>(a.samples.size()) / 12000;
+  sc.addUsbAudio(a.samples, 12000, 9000, 1.0);
+  sc.addUsbAudio(morse::synthesize("DL1ABC 5NN 15 TU", mc).samples, 12000, 9000, 1.0 + len + 9.0);
+  const double hz = 7e6 + 9000 + 1000;
+  auto count = [&](const Found& f) {
+    int n = 0;
+    for (const auto& e : f.ended) n += std::fabs(e.centreHz - hz) < 60 ? 1 : 0;
+    return n;
+  };
+  Detector::Config off;
+  off.keyedHoldSeconds = 0;
+  CHECK(count(detect(sc, 7e6)) == 1);
+  CHECK(count(detect(sc, 7e6, nullptr, off)) == 2);
 }
 
 TEST(detector_groups_tones_that_start_together) {

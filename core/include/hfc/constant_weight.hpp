@@ -9,7 +9,8 @@
 // right alignment nearly all have that weight, where random bits manage
 // 27 % (35 of the 128 words), or about 40 % at the best of the seven
 // alignments. Reported once, at 75 % or more (nine standard deviations
-// above chance); the traffic is encrypted and nothing of it is shown.
+// above chance); the traffic is encrypted and nothing of it is shown. Words
+// of ones and zeros in turn, which telegraphs idle with, are not counted.
 //
 // At 100 Bd / 170 Hz, where SITOR is decoded, this detector is not run.
 #pragma once

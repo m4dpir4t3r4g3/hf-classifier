@@ -1,5 +1,6 @@
-// The feature meter on synthetic audio: the emission centred at 1500 Hz in
-// 12 kHz audio, with white noise, as the decoder host gives it.
+// The feature meter on synthetic audio (testing/signals.hpp): the emission
+// centred at 1500 Hz in 12 kHz audio, with white noise, as the decoder host
+// gives it.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -7,183 +8,17 @@
 #include <random>
 #include <vector>
 
+#include "hf_channel.hpp"
 #include "hfc/features.hpp"
+#include "signals.hpp"
 #include "test_framework.hpp"
 
 using namespace hfc;
+using namespace hfc::testing;
 
 namespace {
 
 constexpr double kRate = 12000, kCentre = 1500, kPi2 = 6.283185307179586;
-
-// Continuous-phase FSK with random symbols: `tones` frequencies `spacing`
-// apart, centred on kCentre.
-std::vector<float> mfsk(int tones, double spacing, double baud, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  double ph = 0;
-  int sym = 0;
-  long index = -1;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const auto k = static_cast<long>(std::floor(static_cast<double>(i) * baud / kRate));
-    if (k != index) index = k, sym = static_cast<int>(rng() % static_cast<unsigned>(tones));
-    const double f = kCentre + (sym - (tones - 1) / 2.0) * spacing;
-    ph += kPi2 * f / kRate;
-    a[i] = static_cast<float>(0.5 * std::sin(ph));
-  }
-  return a;
-}
-
-// BPSK with raised-cosine amplitude at the reversals (as PSK31), random bits.
-std::vector<float> bpsk(double baud, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  int prev = 1, cur = 1;
-  long index = -1;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const double s = static_cast<double>(i) * baud / kRate;
-    const double pos = s - std::floor(s);
-    if (static_cast<long>(std::floor(s)) != index) {
-      index = static_cast<long>(std::floor(s));
-      prev = cur;
-      cur = rng() % 2 ? -cur : cur;
-    }
-    // Amplitude goes through zero mid-transition when the phase reverses.
-    const double amp = prev == cur ? 1.0 : std::cos(kPi2 / 2 * pos);
-    const double sign = prev == cur ? cur : (pos < 0.5 ? prev : cur);
-    a[i] = static_cast<float>(0.5 * sign * std::fabs(amp) * std::sin(kPi2 * kCentre * static_cast<double>(i) / kRate));
-  }
-  return a;
-}
-
-// Morse-like on-off keying of a tone at 20 WPM (60 ms dots), random elements.
-std::vector<float> ook(double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  const auto dot = static_cast<std::size_t>(0.06 * kRate);
-  std::size_t i = 0;
-  while (i < a.size()) {
-    const std::size_t on = (rng() % 2 ? 3 : 1) * dot;
-    for (std::size_t k = 0; k < on && i < a.size(); ++k, ++i)
-      a[i] = static_cast<float>(0.5 * std::sin(kPi2 * kCentre * static_cast<double>(i) / kRate));
-    i += (rng() % 3 == 0 ? 3 : 1) * dot;
-  }
-  return a;
-}
-
-// Many carriers, each with random phase changes at `baud` (a parallel-tone modem).
-std::vector<float> multiCarrier(int carriers, double spacing, double baud, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate), 0.0f);
-  std::vector<double> ph(static_cast<std::size_t>(carriers));
-  const auto sym = static_cast<std::size_t>(kRate / baud);
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    if (i % sym == 0)
-      for (auto& p : ph) p = (rng() % 4) * kPi2 / 4;
-    double v = 0;
-    for (int c = 0; c < carriers; ++c) {
-      const double f = kCentre + (c - (carriers - 1) / 2.0) * spacing;
-      v += std::sin(kPi2 * f * static_cast<double>(i) / kRate + ph[static_cast<std::size_t>(c)]);
-    }
-    a[i] = static_cast<float>(0.5 * v / std::sqrt(static_cast<double>(carriers)));
-  }
-  return a;
-}
-
-// Asynchronous RTTY: start bit (space), 5 random data bits, 1.5 stop bits
-// (mark), and now and then an idle pause of random length, so that
-// characters start off any common bit clock.
-std::vector<float> asyncRtty(double baud, double shift, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  std::vector<int> bits;  // in half bits: +1 mark, -1 space
-  while (bits.size() < static_cast<std::size_t>(seconds * baud * 2) + 20) {
-    bits.push_back(-1), bits.push_back(-1);
-    for (int b = 0; b < 5; ++b) {
-      const int v = rng() % 2 ? 1 : -1;
-      bits.push_back(v), bits.push_back(v);
-    }
-    for (int k = 0; k < 3; ++k) bits.push_back(1);
-    if (rng() % 3 == 0)
-      for (unsigned k = 0, n = rng() % 9; k < n; ++k) bits.push_back(1);  // pause of 0..4 bits
-  }
-  const double half = kRate / baud / 2;
-  double ph = 0, jitter = 0;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    // A pause also shifts the clock by a random fraction of a half bit.
-    const auto k = static_cast<std::size_t>((static_cast<double>(i) + jitter) / half);
-    if (k < bits.size() && k > 0 && bits[k - 1] == 1 && bits[k] == 1 && rng() % 4000 == 0)
-      jitter += half * static_cast<double>(rng() % 1000) / 1000.0;
-    const int v = bits[std::min(k, bits.size() - 1)];
-    ph += kPi2 * (kCentre + v * shift / 2) / kRate;
-    a[i] = static_cast<float>(0.5 * std::sin(ph));
-  }
-  return a;
-}
-
-// Single-carrier BPSK at `baud` with rectangular pulses (the meter's filter
-// band-limits it), as a serial modem.
-std::vector<float> serialPsk(double baud, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  double sign = 1;
-  long index = -1;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const auto k = static_cast<long>(std::floor(static_cast<double>(i) * baud / kRate));
-    if (k != index) index = k, sign = rng() % 2 ? 1.0 : -1.0;
-    a[i] = static_cast<float>(0.5 * sign * std::sin(kPi2 * kCentre * static_cast<double>(i) / kRate));
-  }
-  return a;
-}
-
-// A serial modem with a frame: 8PSK at `baud` (rectangular pulses), every
-// frame of `frame` symbols starting with the same `known` symbols (a
-// preamble or probe sent in every frame), the rest random.
-std::vector<float> framedPsk(double baud, int frame, int known, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<int> preamble(static_cast<std::size_t>(known));
-  for (int& v : preamble) v = static_cast<int>(rng() % 8);
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  int sym = 0;
-  long index = -1;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const auto k = static_cast<long>(std::floor(static_cast<double>(i) * baud / kRate));
-    if (k != index) {
-      index = k;
-      const auto pos = static_cast<int>(k % frame);
-      sym = pos < known ? preamble[static_cast<std::size_t>(pos)] : static_cast<int>(rng() % 8);
-    }
-    a[i] = static_cast<float>(0.5 * std::sin(kPi2 * kCentre * static_cast<double>(i) / kRate + kPi2 / 8 * sym));
-  }
-  return a;
-}
-
-// RTTY as sound-card programs send it: two tones cross-faded over `fade`
-// seconds at each transition (the envelope dips there), a start bit, 5 data
-// bits and 1.5 stop bits, no pauses.
-std::vector<float> crossFadedRtty(double baud, double shift, double fade, double seconds, unsigned seed) {
-  std::mt19937 rng(seed);
-  std::vector<int> half;  // half bits: 1 mark, 0 space
-  while (half.size() < static_cast<std::size_t>(seconds * baud * 2) + 20) {
-    half.push_back(0), half.push_back(0);
-    for (int b = 0; b < 5; ++b) {
-      const int v = static_cast<int>(rng() % 2);
-      half.push_back(v), half.push_back(v);
-    }
-    for (int k = 0; k < 3; ++k) half.push_back(1);
-  }
-  std::vector<float> a(static_cast<std::size_t>(seconds * kRate));
-  const double per = kRate / baud / 2, ramp = fade * kRate;
-  double mark = 1;  // the mark tone's share, slewed towards the bit sent
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const int v = half[std::min(half.size() - 1, static_cast<std::size_t>(static_cast<double>(i) / per))];
-    mark = std::clamp(mark + (v ? 1.0 : -1.0) / ramp, 0.0, 1.0);
-    const double w = 0.5 - 0.5 * std::cos(kPi2 / 2 * mark);
-    const double t = static_cast<double>(i) / kRate;
-    a[i] = static_cast<float>(0.5 * (w * std::sin(kPi2 * (kCentre + shift / 2) * t) + (1 - w) * std::sin(kPi2 * (kCentre - shift / 2) * t + 1.0)));
-  }
-  return a;
-}
 
 void addNoise(std::vector<float>& a, double snrDbIn3k, unsigned seed) {
   double p = 0;
@@ -343,4 +178,141 @@ TEST(features_of_fsk_as_it_is_really_sent) {
   // level between its tones.
   f = measure(mfsk(2, 400, 200, 8, 55), 700);
   CHECK(f.modulation == "FSK" && f.tones == 2 && near(f.symbolRate, 200, 4));
+}
+
+namespace {
+
+// `a` (centred at `centre`) through an HF channel, with steady lines added
+// after it ({Hz from the centre, power relative to the signal's}), white
+// noise for `snr` dB in 3 kHz (the signal's power while on), measured with
+// the band `bw`.
+EmissionFeatures measureVia(const std::vector<float>& a, double centre, double bw, const HfChannel& ch, double snr,
+                            unsigned seed, const std::vector<std::pair<double, double>>& lines = {}) {
+  const double power = powerWhileOn(a);
+  std::vector<float> r = throughChannel(a, kRate, ch, seed);
+  for (const auto& [hz, share] : lines) {
+    const double amp = std::sqrt(2 * share * power);
+    for (std::size_t i = 0; i < r.size(); ++i)
+      r[i] += static_cast<float>(amp * std::sin(kPi2 * (centre + hz) * static_cast<double>(i) / kRate));
+  }
+  addNoiseIn3k(r, kRate, snr, seed + 1, power);
+  FeatureMeter m(kRate, centre);
+  m.add(r.data(), r.size());
+  EmissionFeatures f = m.measure(bw);
+  if (std::getenv("HFC_FEATURES"))
+    std::printf("    %s | tones %d spacing %.1f rate %.2f frame %.2f band %.0f/%.0f%s notches %d partner %.0f cv %.2f off %.2f\n",
+                f.summary().c_str(), f.tones, f.toneSpacingHz, f.symbolRate, f.frameMs, f.band99Hz, f.band26Hz,
+                f.bandEstimated ? " (estimated)" : "", f.notches, f.partnerHz, f.envelopeCv, f.offFraction);
+  return f;
+}
+
+}  // namespace
+
+TEST(features_through_fading_and_in_bursts) {
+  // Measured on F.1487's moderate path (two paths 1 ms apart, each fading
+  // with a 0.5 Hz spread), where the envelope of every signal varies.
+  // 2G ALE: one of eight tones at a time (not a multi-carrier modem).
+  EmissionFeatures f = measureVia(aleWords(8, 61), 1625, 2050, HfChannel::moderate(), 15, 62);
+  CHECK(f.modulation == "MFSK" && f.tones == 8 && near(f.toneSpacingHz, 250, 10) && near(f.symbolRate, 125, 2));
+  // PSK31: its reversals dip to nothing in a fade (not keying).
+  f = measureVia(bpsk(31.25, 8, 63), kCentre, 60, HfChannel::moderate(), 15, 64);
+  CHECK(f.modulation == "PSK" && near(f.symbolRate, 31.25, 0.5));
+  // A carrier: steady within 200 ms, fading over seconds.
+  std::vector<float> c(static_cast<std::size_t>(8 * kRate));
+  for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(0.5 * std::sin(kPi2 * kCentre * static_cast<double>(i) / kRate));
+  f = measureVia(c, kCentre, 10, HfChannel::moderate(), 15, 65);
+  CHECK(f.modulation == "carrier");
+  // Serial modems in bursts: off between them, not keyed. 3G ALE's 2400 Bd
+  // bursts; HFDL's 1800 Bd ones, with 15 known symbols in every 45 (25 ms).
+  f = measureVia(serialModem({2400, 8, 0.2, 0, 0, 0.6, 0.4}, 8, 66, kRate, 1800), 1800, 2800, HfChannel::awgn(), 20, 67);
+  CHECK(f.modulation == "PSK" && near(f.symbolRate, 2400, 20));
+  f = measureVia(serialModem({1800, 8, 0.35, 45, 15, 1.8, 0.7}, 8, 68, kRate, 1440), 1440, 2400, HfChannel::quiet(), 15, 69);
+  CHECK(f.modulation == "PSK" && near(f.symbolRate, 1800, 15) && near(f.frameMs, 25.0, 0.3));
+  // Morse in short bursts between pauses (a contest exchange) is keyed;
+  // two stations 200 Hz apart taking turns are not one FSK signal.
+  std::vector<float> m = ook(8, 70);
+  for (std::size_t i = 0; i < m.size(); ++i)
+    if (std::fmod(static_cast<double>(i) / kRate, 4.0) >= 1.5) m[i] = 0;
+  CHECK(measureVia(m, kCentre, 60, HfChannel::awgn(), 10, 71).modulation == "OOK");
+  std::vector<float> a = ook(8, 72), b = ook(8, 73, kRate, kCentre + 200);
+  for (std::size_t i = 0; i < a.size(); ++i) a[i] = std::fmod(static_cast<double>(i) / kRate, 4.0) < 2.0 ? a[i] : 0.8f * b[i];
+  f = measureVia(a, kCentre, 60, HfChannel::awgn(), 10, 74);
+  CHECK(f.modulation == "OOK" && f.partnerHz == 0);
+  // Two stations 50 Hz apart sending at once inside one emission (a
+  // contest pile-up): two keyed tones, Morse (not none).
+  std::vector<float> q = ook(8, 75), r = ook(8, 76, kRate, kCentre + 50);
+  for (std::size_t i = 0; i < q.size(); ++i) q[i] += 0.8f * r[i];
+  f = measureVia(q, kCentre + 25, 140, HfChannel::awgn(), 15, 77);
+  CHECK(f.modulation == "OOK");
+}
+
+TEST(features_measure_the_occupied_band) {
+  // STANAG 4285 (2400 Bd, roll-off 0.2: 2880 Hz) 40 dB above the noise:
+  // the 99 % band, and the -26 dB band, wider.
+  const SerialModem s4285{2400, 8, 0.2, 256, 80, 0, 0};
+  EmissionFeatures f = measureVia(serialModem(s4285, 8, 81, kRate, 1800), 1800, 2800, HfChannel::awgn(), 40, 82);
+  CHECK(near(f.band99Hz, 2700, 250) && f.band26Hz > f.band99Hz && !f.bandEstimated);
+  // 10 dB: an estimate.
+  f = measureVia(serialModem(s4285, 8, 83, kRate, 1800), 1800, 2800, HfChannel::awgn(), 10, 84);
+  CHECK(f.bandEstimated && f.band26Hz == 0 && f.band99Hz > 1500);
+  // The detector's band too narrow (1400 Hz for HFDL's 2.4 kHz): measured
+  // over the occupied band, so that its 1800 Bd shows.
+  f = measureVia(serialModem({1800, 8, 0.35, 45, 15, 0, 0}, 8, 85, kRate, 1440), 1440, 1400, HfChannel::awgn(), 15, 86);
+  CHECK(f.analysedHz > 1600 && f.modulation == "PSK" && near(f.symbolRate, 1800, 15));
+  // A strong carrier inside the modem: taken out, the rate and the frame
+  // are measured.
+  f = measureVia(serialModem(s4285, 8, 87, kRate, 1800), 1800, 2800, HfChannel::awgn(), 15, 88, {{700, 0.3}});
+  CHECK(f.notches == 1 && f.modulation == "PSK" && near(f.symbolRate, 2400, 20) && near(f.frameMs, 106.667, 0.3));
+  // Interference lines 450 Hz apart holding most of the band (a modem
+  // beneath them faded): no symbol rate read off their beats.
+  f = measureVia(serialModem({1800, 8, 0.35, 45, 15, 1.8, 0.7}, 8, 89, kRate, 1440), 1440, 2400, HfChannel::awgn(), 15, 90,
+                 {{-1090, 2.0}, {-640, 1.5}, {-190, 1.2}});
+  CHECK(!near(f.symbolRate, 450, 10) && !near(f.symbolRate, 900, 10));
+}
+
+TEST(features_find_the_other_tone_of_fsk) {
+  // SITOR-B (170 Hz, 100 Bd) whose tones the detector gave apart: centred
+  // on one tone, 45 Hz wide. The other is found keyed the other way, and
+  // the pair measured.
+  EmissionFeatures f = measureVia(mfsk(2, 170, 100, 8, 91), kCentre + 85, 45, HfChannel::awgn(), 15, 92);
+  CHECK(f.modulation == "FSK" && near(f.toneSpacingHz, 170, 10) && near(f.symbolRate, 100, 2) && near(f.partnerHz, -170, 10));
+  f = measureVia(mfsk(2, 170, 100, 8, 93), kCentre - 85, 45, HfChannel::moderate(), 10, 94);
+  CHECK(f.modulation == "FSK" && near(f.toneSpacingHz, 170, 10) && near(f.partnerHz, 170, 10));
+  // A lone keyed tone has no other: still OOK.
+  f = measureVia(ook(8, 95), kCentre, 60, HfChannel::awgn(), 15, 96);
+  CHECK(f.modulation == "OOK" && f.partnerHz == 0);
+}
+
+// ARQ: bursts at a fixed period (SITOR-A: 210 ms of FSK every 450 ms;
+// PACTOR I: 0.96 s every 1.25 s), each station's acknowledgement in
+// between (shorter, weaker); not continuous FSK nor Morse.
+TEST(features_find_an_arq_rhythm) {
+  auto bursts = [](double baud, double shift, double on, double period, double ack, unsigned seed) {
+    auto a = mfsk(2, shift, baud, 8, seed);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const double t = std::fmod(static_cast<double>(i) / kRate + 0.13, period);
+      const bool mine = t < on;
+      const bool reply = ack > 0 && t >= on + 0.04 && t < on + 0.04 + ack;
+      a[i] *= mine ? 1.0f : reply ? 0.4f : 0.0f;
+    }
+    return a;
+  };
+  struct Case {
+    const char* what;
+    std::vector<float> a;
+    double bw, burst, on;
+  } cases[] = {{"SITOR-A", bursts(100, 170, 0.21, 0.45, 0.07, 81), 300, 450, 210},
+               {"PACTOR I", bursts(200, 200, 0.96, 1.25, 0.12, 82), 450, 1250, 960},
+               {"continuous FSK", mfsk(2, 170, 100, 8, 83), 300, 0, 0},
+               {"Morse", ook(8, 84), 150, 0, 0}};
+  for (auto& c : cases) {
+    const EmissionFeatures f = measure(c.a, c.bw, 15);
+    std::printf("    %s: %s (bursts %.0f / %.0f ms)\n", c.what, f.summary().c_str(), f.burstOnMs, f.burstMs);
+    if (c.burst > 0) {
+      CHECK(std::fabs(f.burstMs - c.burst) <= 0.02 * c.burst);
+      CHECK(std::fabs(f.burstOnMs - c.on) <= 40);
+    } else {
+      CHECK(f.burstMs == 0);
+    }
+  }
 }

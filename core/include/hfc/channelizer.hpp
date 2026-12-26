@@ -63,6 +63,11 @@ class Channelizer {
   std::size_t delay() const { return n_ / 4; }
 
   void setSpectrumCallback(SpectrumFn fn) { spectrumFn_ = std::move(fn); }
+  // Each block's complex spectrum as computed (no window, FFT order: bin 0
+  // the centre frequency), with the block's number, before the power
+  // spectrum's callback (WideSignalFinder).
+  using BlockFn = std::function<void(const cfloat* spectrum, std::size_t n, uint64_t block, uint64_t centreSample)>;
+  void setBlockCallback(BlockFn fn) { blockFn_ = std::move(fn); }
   void setChannelCallback(ChannelFn fn) { channelFn_ = std::move(fn); }
   // After every block, once all channels have had their output (the
   // decoder host processes its sessions' output together then).
@@ -118,6 +123,7 @@ class Channelizer {
   std::map<int, Channel> channels_;
   int nextId_ = 1;
   SpectrumFn spectrumFn_;
+  BlockFn blockFn_;
   ChannelFn channelFn_;
   std::function<void()> blockDoneFn_;
 };

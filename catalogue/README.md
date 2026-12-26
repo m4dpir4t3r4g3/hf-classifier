@@ -35,13 +35,25 @@ measure, one or more `match` blocks:
 | `frame_ms` | periods (ms) at which the mode repeats itself: its frame, when a known sequence is sent in every frame |
 | `provenance`, `source`, `note` | where these numbers come from |
 | `frame_provenance`, `frame_source` | where `frame_ms` comes from, when not from the same place as the rest |
+| `burst_ms` | an ARQ link's period (ms): it sends a block and waits for the acknowledgement (SITOR-A 450 ms, PACTOR 1.25 s); with `burst_provenance`, `burst_source` |
+| `envelope` | `bursts` or `continuous`: how the mode is sent. A bursty emission (amplitude widely varying and off a quarter of the time or more) counts for a burst mode and against a continuous one; otherwise it says nothing |
+
+A mode may also carry `prior` (default 1) with `prior_note`: how common it
+is beside the modes it shares its parameters with (CW 3: nearly every
+keyed carrier is Morse; Feld Hell 0.05; Polish F11 0.1, inactive since
+2018).
 
 The program embeds this file at build time (`core/src/catalogue.cpp`) and,
-for every measured emission, lists the modes its features are consistent
-with (tolerances in `core/include/hfc/catalogue.hpp`). That list is shown
-for emissions no decoder recognised, as "consistent with", never as an
-identification: SITOR-A, DSC-HF and CODAN Selcal, for one, share every
-parameter it measures (100 Bd, 170 Hz FSK).
+for every measured emission, gives the likeliest modes with their
+probabilities, and the probability that it is none of them
+(`Catalogue::score`, the weights and how they were fitted in
+`core/include/hfc/catalogue.hpp`): each measured parameter a block lists
+counts for the mode when it agrees and against it when it does not, an
+agreeing frame or burst period counts strongly, and so do a frequency
+list naming the mode there and, for amateur modes, the amateur bands. That
+is shown for emissions no decoder recognised, never as an identification:
+SITOR-A, DSC-HF and CODAN Selcal, for one, share every parameter it
+measures (100 Bd, 170 Hz FSK) until the burst period tells SITOR-A apart.
 
 A frame period counts for a mode when the measured one agrees (within
 2 %), and never against it: a modem repeats itself at other periods too (in
@@ -58,7 +70,9 @@ which share every other measured parameter:
 | CIS BPSK 1200 | 426.67 ms (a 512-bit block) | observed (sigidwiki) |
 
 How often the meter finds these on real recordings: `docs/RESEARCH.md`
-section 3.7.
+section 3.7. STANAG 4285 and MIL-STD-188-110A are also recognised by the
+symbols they send the same way in every frame (`core/include/hfc/serial_modem.hpp`):
+that labels the emission, the catalogue is not needed for them then.
 
 The military and government modems come from `docs/RESEARCH.md` section 3,
 with the same provenance: only the parameters that table gives, nothing

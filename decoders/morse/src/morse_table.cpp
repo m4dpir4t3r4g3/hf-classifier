@@ -29,6 +29,9 @@ constexpr Entry kTable[] = {
     {"-.-.-.", ";"},  {"-...-", "="},   {"-....-", "-"},  {"..--.-", "_"},   {".-..-.", "\""},
     {"...-..-", "$"}, {".--.-.", "@"},  {".-.-.", "<AR>"}, {"...-.-", "<SK>"}, {"-.--.", "<KN>"},
     {"...-.", "<SN>"}, {"-.-.-", "<KA>"}, {"...---...", "<SOS>"}, {"........", "<HH>"},
+    // Letters beyond the Latin ones: Cyrillic's (the others share a Latin
+    // letter's code: V is also Zh, Q Shch, and so on).
+    {"----", "\xD0\xA8"}, {"---.", "\xD0\xA7"}, {"..--", "\xD0\xAE"}, {".-.-", "\xD0\xAF"},  // Sha, Che, Yu, Ya
 };
 
 constexpr std::size_t kCodeSpace = std::size_t{1} << (kMaxElements + 1);
@@ -92,6 +95,7 @@ std::vector<Token> tokenize(const std::string& text) {
       continue;
     }
     std::string t(1, static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+    if (ch == '\xD0' && i + 1 < text.size()) t = text.substr(i++, 2);  // a Cyrillic capital (UTF-8)
     if (ch == '<') {
       auto close = text.find('>', i);
       if (close != std::string::npos) {

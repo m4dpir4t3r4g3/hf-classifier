@@ -1,5 +1,7 @@
 // Tests of the SQLite log.
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "hfc/store.hpp"
@@ -74,13 +76,134 @@ TEST(store_keeps_emissions_and_decodes) {
   q.minHz = 0;
   CHECK(s.decodesOf(session, 0, 1).size() == 2);
 
-  const std::string csv = s.exportCsv(q);
+  std::string place;
+  const std::string csv = Store::csvOf(s.exportRows(q, place));
+  CHECK(place.empty() && s.exportCount(q) == 2);
   CHECK(csv.find("NAVTEX,,\"ZCZC OA23 | GALE WARNING, \"\"SEVERE\"\"\"") != std::string::npos);
   CHECK(csv.find("7010.000,300,") != std::string::npos);
-  const std::string json = s.exportJson(q);
+  const std::string json = Store::jsonOf(s.exportRows(q, place));
   CHECK(json.find("\"label\": \"NAVTEX\"") != std::string::npos || json.find("\"label\":\"NAVTEX\"") != std::string::npos);
   CHECK(json.find("\\\"SEVERE\\\"") != std::string::npos);
   s.endSession(1020);
+}
+
+TEST(store_exports_all_of_it_in_parts) {
+  // Emissions found in one frame begin at the same moment, two receivers
+  // number theirs alike, and some lines belong to no emission.
+  Store s;
+  std::string err;
+  CHECK(s.open(":memory:", &err));
+  for (int session = 0; session < 2; ++session) {
+    s.beginSession(1000 + 500 * session, "t", 0, 0);
+    for (int i = 0; i < 40; ++i) {
+      Emission e;
+      e.id = static_cast<uint64_t>(i / 2 + 1);
+      e.startUtc = 1000 + 500 * session + (i / 8) * 10;  // eight at a time
+      e.endUtc = e.startUtc + 5;
+      e.loHz = 7e6 + i * 1000;
+      e.hiHz = e.loHz + 500;
+      s.putEmission(i % 2, e, i % 5 ? "" : "CW");
+    }
+    for (int i = 0; i < 6; ++i) {  // at the same moments too, between them, before and after all
+      DecodeEvent d;
+      d.utc = 990 + 500 * session + i * 13.5;
+      d.decoder = i % 2 ? "Transcript" : "FT8";
+      d.freqHz = 7.01e6;
+      d.text = "line " + std::to_string(i);
+      s.putDecode(0, d);
+    }
+  }
+  auto keyOf = [](const ExportRow& r) {
+    return std::to_string(r.emission.session) + ":" + std::to_string(r.emission.rx) + ":" + std::to_string(r.emission.id) + (r.emission.id ? "" : r.decodes[0].text);
+  };
+  Query q;
+  q.limit = 1000;
+  std::string place;
+  const auto whole = s.exportRows(q, place);
+  CHECK(whole.size() == 92 && place.empty() && s.exportCount(q) == 92);
+  bool ordered = true;
+  for (std::size_t i = 1; i < whole.size(); ++i) ordered = ordered && whole[i].emission.startUtc <= whole[i - 1].emission.startUtc;
+  CHECK(ordered);
+  for (int part : {1, 3, 7, 8, 80, 81}) {
+    q.limit = part;
+    std::vector<std::string> a, b;
+    int parts = 0;
+    place.clear();
+    do {
+      const auto rows = s.exportRows(q, place);
+      for (const auto& r : rows) a.push_back(keyOf(r));
+      ++parts;
+    } while (!place.empty() && parts < 1000);
+    for (const auto& r : whole) b.push_back(keyOf(r));
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    CHECK(a == b && parts == 80 / part + 1);  // every row once
+  }
+  // With filters, and from some time on.
+  q.limit = 5;
+  q.label = "Transcript";
+  place.clear();
+  CHECK(s.exportRows(q, place).size() == 6 && place.empty() && s.exportCount(q) == 6);
+  q.label = "-";
+  CHECK(s.exportCount(q) == 64);
+  q.label.clear();
+  q.fromUtc = 1400;
+  CHECK(s.exportCount(q) == 46);
+  // A line of no emission has nothing measured.
+  q.fromUtc = 0;
+  q.text = "LINE 3";
+  place.clear();
+  const auto line = s.exportRows(q, place);
+  CHECK(line.size() == 2 && s.exportCount(q) == 2);
+  const std::string csv = Store::csvOf(line, false);
+  CHECK(csv.find(",,7010.000,,,,,,Transcript,,line 3\n") != std::string::npos && csv.find("session") == std::string::npos);
+  CHECK(Store::jsonOf(line).find("mean_snr_db") == std::string::npos);
+  place = "nonsense";
+  CHECK(s.exportRows(q, place).empty() && place.empty());
+}
+
+TEST(store_finds_text_in_capitals_or_not) {
+  Store s;
+  std::string err;
+  CHECK(s.open(":memory:", &err));
+  s.beginSession(1000, "t", 0, 0);
+  DecodeEvent d;
+  d.utc = 1010;
+  d.decoder = "Transcript";
+  d.freqHz = 7e6;
+  d.text = "[ru, LSB] \xD0\x9F\xD1\x80\xD0\xB8\xD1\x91\xD0\xBC, \xCE\x91\xCE\xB8\xCE\xB7 QSL \xD0\xA4";  // "Приём, Αθη QSL Ф"
+  s.putDecode(0, d);
+  Query q;
+  for (const char* t : {"qsl", "QSL", "\xD0\xBF\xD0\xA0\xD0\x98\xD0\x81\xD0\xBC", "\xCE\xB1\xCE\x98\xCE\x97", "\xD1\x84", "[RU, lsb]"}) {  // "пРИЁм", "αΘΗ", "ф"
+    q.text = t;
+    CHECK(s.decodes(q).size() == 1);
+  }
+  q.text = "qsk";
+  CHECK(s.decodes(q).empty());
+}
+
+TEST(store_finds_the_emissions_with_text) {
+  // (What a browser that connects again gets: every decoded emission's row.)
+  Store s;
+  std::string err;
+  CHECK(s.open(":memory:", &err));
+  s.beginSession(1000, "test", 250000, 7e6);
+  for (int i = 1; i <= 5; ++i) s.putEmission(0, emission(static_cast<uint64_t>(i), 1000 + i, 7010000 + 100 * i, 50), "");
+  DecodeEvent d;
+  d.emissionId = 2;
+  d.utc = 1003;
+  d.decoder = "CW";
+  d.text = "CQ DE LZ1ABC";
+  d.freqHz = 7010200;
+  s.putDecode(0, d);
+  d.emissionId = 4;
+  s.putDecode(0, d);
+  Query q;
+  q.decodedOnly = true;
+  const auto es = s.emissions(q);
+  CHECK(es.size() == 2);
+  for (const auto& e : es) CHECK(e.id == 2 || e.id == 4);
+  CHECK(s.emissions(Query()).size() == 5);
 }
 
 TEST(store_keeps_each_receivers_emissions_apart) {
@@ -206,9 +329,125 @@ TEST(store_keeps_features_and_upgrades_a_version_2_database) {
   q.session = s.session();
   const auto es = s.emissions(q);
   CHECK(es.size() == 1 && es[0].features.find("\"FSK\"") != std::string::npos);
-  CHECK(s.exportCsv(q).find(",2-FSK, shift 850 Hz, 75.0 Bd,") == std::string::npos);  // quoted: it has commas
-  CHECK(s.exportCsv(q).find("\"2-FSK, shift 850 Hz, 75.0 Bd\"") != std::string::npos);
-  CHECK(s.exportJson(q).find("\"modulation\":\"FSK\"") != std::string::npos);
+  std::string place;
+  const auto rows = s.exportRows(q, place);
+  CHECK(Store::csvOf(rows).find(",2-FSK, shift 850 Hz, 75.0 Bd,") == std::string::npos);  // quoted: it has commas
+  CHECK(Store::csvOf(rows).find("\"2-FSK, shift 850 Hz, 75.0 Bd\"") != std::string::npos);
+  CHECK(Store::jsonOf(rows).find("\"modulation\":\"FSK\"") != std::string::npos);
+  s.close();
+  // Still version 3 (0.7.0 opens it), with merged_into added.
+  {
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+    int version = 0, merged = 0;
+    sqlite3_exec(
+        db, "PRAGMA user_version", [](void* v, int, char** a, char**) { *static_cast<int*>(v) = std::atoi(a[0]); return 0; },
+        &version, nullptr);
+    sqlite3_exec(
+        db, "SELECT 1 FROM pragma_table_info('emissions') WHERE name='merged_into'",
+        [](void* v, int, char**, char**) { *static_cast<int*>(v) = 1; return 0; }, &merged, nullptr);
+    sqlite3_close(db);
+    CHECK(version == 3 && merged == 1);
+  }
+  std::remove(path.c_str());
+}
+
+// An emission that ended as part of another (a modem's piece) is kept
+// with that emission's id; the log's search leaves it out unless something
+// was decoded from it, or it is asked for.
+TEST(store_keeps_what_an_emission_was_merged_into) {
+  Store s;
+  std::string err;
+  CHECK(s.open(":memory:", &err));
+  s.beginSession(1000, "test", 0, 0);
+  Emission whole = emission(1, 1000, 7010000, 2400);
+  Emission piece = emission(2, 1001, 7010500, 200);
+  piece.ended = true;
+  piece.mergedInto = 1;
+  Emission read = emission(3, 1002, 7009500, 200);
+  read.ended = true;
+  read.mergedInto = 1;
+  s.putEmission(0, whole, "");
+  s.putEmission(0, piece, "");
+  s.putEmission(0, read, "");
+  DecodeEvent d;
+  d.emissionId = 3;
+  d.utc = 1002.5;
+  d.decoder = "CW";
+  d.text = "CQ";
+  d.first = true;
+  s.putDecode(0, d);
+  const auto shown = s.emissions(Query());
+  CHECK(shown.size() == 2);
+  for (const auto& e : shown) CHECK(e.id != 2);
+  Query all;
+  all.withMerged = true;
+  const auto every = s.emissions(all);
+  CHECK(every.size() == 3);
+  for (const auto& e : every) CHECK(e.mergedInto == (e.id == 1 ? 0u : 1u));
+}
+
+// Kept as long as the user wants: by age (the later of a row's own time and
+// its session's start: a recording played back keeps its old times), and by
+// size, the oldest session first, then the current session's oldest rows;
+// a few rows a call; the current session never goes.
+TEST(store_trims_the_log_by_age_and_size) {
+  const std::string path = "hfc_test_trim.db";
+  std::remove(path.c_str());
+  Store s;
+  std::string err;
+  CHECK(s.open(path, &err));
+  const double day = 86400, now = 100 * day;
+  const std::string features(1500, 'x');
+  auto fill = [&](double start, int count) {
+    for (int i = 0; i < count; ++i) {
+      const Emission e = emission(static_cast<uint64_t>(i + 1), start + i, 7000000 + 100.0 * i, 300);
+      s.putEmission(0, e, "");
+      s.putFeatures(0, e.id, features);
+      DecodeEvent d;
+      d.emissionId = e.id;
+      d.utc = start + i + 1;
+      d.decoder = "CW";
+      d.text = "CQ CQ DE TEST";
+      s.putDecode(0, d);
+    }
+  };
+  const int64_t old = s.beginSession(now - 40 * day, "old", 0, 0);
+  fill(now - 40 * day, 300);
+  const int64_t played = s.beginSession(now - 2 * day, "playback", 0, 0);
+  fill(now - 60 * day, 300);  // a recording of 60 days ago, played 2 days ago
+  const int64_t current = s.beginSession(now - 3600, "live", 0, 0);
+  fill(now - 3600, 300);
+  s.commit();
+  auto count = [&](int64_t session) {
+    Query q;
+    q.session = session;
+    q.limit = 100000;
+    return s.emissions(q).size();
+  };
+  // By age, 30 days: the old session goes, a hundred rows a call.
+  int calls = 0;
+  while (s.trim(now, 30, 0, 100) > 0 && calls < 100) ++calls;
+  std::printf("    by age: %d calls; left %zu, %zu, %zu\n", calls, count(old), count(played), count(current));
+  CHECK(calls >= 6 && count(old) == 0 && count(played) == 300 && count(current) == 300);
+  // By size: to 30 % of what is used now; the session played back goes
+  // first, then the current session's oldest.
+  const double used = s.usedBytes(), cap = 0.3 * used;
+  calls = 0;
+  while (s.usedBytes() > cap && s.trim(now, 0, cap, 100) > 0 && calls < 100) ++calls;
+  Query q;
+  q.session = current;
+  q.limit = 100000;
+  const auto left = s.emissions(q);
+  std::printf("    by size: %.0f kB to %.0f kB in %d calls; left %zu, %zu\n", used / 1000, s.usedBytes() / 1000, calls, count(played),
+              left.size());
+  CHECK(s.usedBytes() <= cap && count(played) == 0 && !left.empty() && left.size() < 300);
+  // The newest of the current session's are the ones kept.
+  CHECK(!left.empty() && left.front().id == 300);
+  // Nothing to do: nothing deleted.
+  CHECK(s.trim(now, 0, 0) == 0 && s.trim(now, 30, used * 10) == 0);
   s.close();
   std::remove(path.c_str());
+  std::remove((path + "-wal").c_str());
+  std::remove((path + "-shm").c_str());
 }

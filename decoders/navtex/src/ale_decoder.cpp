@@ -51,7 +51,7 @@ struct AleDecoder::Impl : Ale2gReceiver::Listener, Ale2gAssembler::Listener, Ale
   }
 
   void onBurst(const PskBurst& b) override {
-    const bool g3 = b.waveform == PskWaveform::Bw0 || b.waveform == PskWaveform::Bw1;
+    const bool g3 = b.waveform == PskWaveform::Bw0 || b.waveform == PskWaveform::Bw1 || b.waveform == PskWaveform::Bw5;
     if (b.ok) ++(g3 ? dec.status_.pdus3g : dec.status_.pdus4g);
     else ++dec.status_.failed;
     if (!b.ok && !dec.cfg_.showFailed) return;
@@ -61,6 +61,7 @@ struct AleDecoder::Impl : Ale2gReceiver::Listener, Ale2gAssembler::Listener, Ale
     e.time = b.time;
     e.quality = b.quality;
     e.intact = b.intact;
+    e.recognised = b.recognised;
     e.snrDb = b.snrDb;
     e.offsetHz = b.offsetHz;
     std::snprintf(e.waveform, sizeof e.waveform, "%s", waveformName(b.waveform));

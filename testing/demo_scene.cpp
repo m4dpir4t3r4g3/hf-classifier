@@ -8,6 +8,7 @@
 #include "hfc/dsc.hpp"
 #include "hfc/fax.hpp"
 #include "hfc/hfdl.hpp"
+#include "hfc/serial_modem.hpp"
 #include "hfc/sstv.hpp"
 #include "iq_scene.hpp"
 #include "morse/synth.hpp"
@@ -45,7 +46,9 @@ std::vector<float> fsk(const std::vector<bool>& bits, double baud, double shift,
 }
 
 // Serial 8PSK at 2400 Bd on 1800 Hz, 35 % root-raised cosine, frames of 256
-// symbols each starting with the same 80 (STANAG 4285's layout).
+// symbols each starting with STANAG 4285's 80-symbol synchronisation
+// sequence (two-phase: 0 or 4 of the 8 phases), which the program
+// recognises it by.
 std::vector<float> framedModem(double seconds, uint32_t seed) {
   const int sps = 5;
   const double beta = 0.35;
@@ -62,7 +65,8 @@ std::vector<float> framedModem(double seconds, uint32_t seed) {
   }
   std::mt19937 rng(seed);
   std::vector<int> preamble(80);
-  for (int& v : preamble) v = static_cast<int>(rng() % 8);
+  const auto& sync = knownSymbolPatterns().front().symbols;
+  for (std::size_t i = 0; i < preamble.size(); ++i) preamble[i] = sync[i].real() > 0 ? 0 : 4;
   const auto n = static_cast<std::size_t>(seconds * kAudio);
   std::vector<std::complex<double>> up(n + rrc.size());
   for (std::size_t k = 0; k * sps < n; ++k) {

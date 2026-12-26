@@ -28,7 +28,10 @@
     "RIVET": "Rivet source code, CIS3650.java (docs/RESEARCH.md source [38]); a hobbyist decoder",
     "USER-SA": "Signals Analyzer screenshots supplied for the project (docs/RESEARCH.md source [39])",
     "RESEARCH-3.6": "Measured in this project on recordings supplied for it (docs/RESEARCH.md section 3.6)",
-    "DUMPHFDL": "dumphfdl README (docs/RESEARCH.md source [21])"
+    "DUMPHFDL": "dumphfdl README (docs/RESEARCH.md source [21])",
+    "HFDL-DECODER": "This program's HFDL decoder (core/src/hfdl.cpp, after dumphfdl): data frames of 30 data and 15 known symbols",
+    "RECORDINGS-2026-11": "Measured in this project on the user's recordings of November 2026 (docs/IMPROVEMENT_PLAN.md, phase 2)",
+    "RECORDINGS-2026-12": "Measured in this project on the user's recordings of November and December 2026 (docs/RESEARCH.md section 3.8)"
   },
   "modes": [
     {
@@ -197,6 +200,7 @@
     },
     {
       "name": "CW", "family": "Morse",
+      "prior": 3, "prior_note": "by far the commonest keyed carrier on HF: 99 % of the decoded emissions measured as OOK on the user's recordings of 2026-11 were Morse",
       "modulation": "on-off keyed carrier",
       "speed": {"value": "any; the decoder follows the speed", "provenance": "documented", "source": "M1677"},
       "in_program": "decoded (Morse decoder from sdr_plugin_ook) on emissions up to 250 Hz wide (occupied bandwidth) when the text reads like radio traffic or code groups; tested on synthetic signals only. The first letter or so is lost while the emission is confirmed",
@@ -222,7 +226,8 @@
       "bandwidth_hz": {"value": 2000, "provenance": "documented", "source": "MIL141", "note": "approximate, from the tone set"},
       "in_program": "decoded (ALE decoder from sdr_plugin_navtex) on emissions 1300-3600 Hz wide; tested on synthetic signals only, down to about 0 dB SNR in 2.5 kHz",
       "match": [
-        {"modulation": "MFSK", "baud": [125], "tones": [8], "spacing_hz": [250], "provenance": "documented", "source": "MIL141"}
+        {"modulation": "MFSK", "baud": [125], "tones": [8], "spacing_hz": [250], "frame_ms": [392], "provenance": "documented", "source": "MIL141",
+         "frame_provenance": "measured", "frame_source": "RECORDINGS-2026-11", "note": "frame: a word is 49 symbols (392 ms); a call repeats its words, and the signal repeats at 392 ms (on 6 of 8 2G ALE emissions decoded on the user's recordings)"}
       ]
     },
     {
@@ -231,7 +236,7 @@
       "baud": {"value": 2400, "provenance": "documented", "source": "MIL141"},
       "in_program": "decoded (same decoder) on emissions 1300-3600 Hz wide; tested end to end on synthetic signals, and on the sigidwiki's real samples, whose three bursts arrive intact but protected (linking protection: their CRCs fail) and are reported as such",
       "match": [
-        {"modulation": "PSK", "baud": [2400], "provenance": "documented", "source": "MIL141"}
+        {"modulation": "PSK", "baud": [2400], "envelope": "bursts", "provenance": "documented", "source": "MIL141"}
       ]
     },
     {
@@ -278,6 +283,7 @@
     },
     {
       "name": "Feld Hell", "family": "amateur facsimile-like",
+      "prior": 0.05, "prior_note": "rare, also in the amateur bands, beside Morse, which keys a carrier the same way",
       "modulation": "on-off keyed pixels, 122.5 pixels/s",
       "baud": {"value": 122.5, "provenance": "documented", "source": "HELL"},
       "in_program": "not decoded; not classified yet",
@@ -325,13 +331,13 @@
       "name": "SSB voice", "family": "voice",
       "modulation": "single sideband, suppressed carrier",
       "bandwidth_hz": {"value": 2700, "provenance": "guess", "note": "typical; 2.4-3 kHz"},
-      "in_program": "not classified yet"
+      "in_program": "recognised (core/src/voice.cpp) by its voiced pitch, pauses and moving spectrum, with its sideband when the suppressed carrier's edge shows it; transcribed (core/src/transcriber.cpp, whisper.cpp) when the operator asks for what they hear"
     },
     {
       "name": "AM broadcast", "family": "voice/broadcast",
       "modulation": "double sideband with carrier",
       "bandwidth_hz": {"value": 9000, "provenance": "guess", "note": "typical of HF broadcasting (+-4.5 kHz)"},
-      "in_program": "not classified yet; the carrier is detected as a narrow emission inside a wider one"
+      "in_program": "recognised (core/src/detector.cpp) by its carrier with sidebands either side whose levels rise and fall together, and followed as one emission (the carrier and both sidebands) labelled AM; the programme is not decoded"
     },
     {
       "name": "RTTY (other rates and shifts)", "family": "amateur and utility teleprinter",
@@ -445,7 +451,7 @@
       "name": "STANAG 4285", "family": "NATO",
       "modulation": "serial PSK at 2400 Bd on 1800 Hz; 106.67 ms frames",
       "match": [
-        {"modulation": "PSK", "baud": [2400], "frame_ms": [106.67], "provenance": "vendor", "source": "WAVECOM", "note": "frame: 256 symbols, an 80-symbol preamble in every one"}
+        {"modulation": "PSK", "baud": [2400], "frame_ms": [106.67], "envelope": "continuous", "provenance": "vendor", "source": "WAVECOM", "note": "frame: 256 symbols, an 80-symbol preamble in every one"}
       ],
       "in_program": "measured only"
     },
@@ -453,7 +459,7 @@
       "name": "STANAG 4529", "family": "NATO",
       "modulation": "serial PSK at 1200 Bd; 213.33 ms frames; 1240 Hz",
       "match": [
-        {"modulation": "PSK", "baud": [1200], "frame_ms": [213.33], "provenance": "vendor", "source": "WAVECOM", "note": "frame: 80 + 176 symbols"}
+        {"modulation": "PSK", "baud": [1200], "frame_ms": [213.33], "envelope": "continuous", "provenance": "vendor", "source": "WAVECOM", "note": "frame: 80 + 176 symbols"}
       ],
       "in_program": "measured only"
     },
@@ -461,7 +467,7 @@
       "name": "STANAG 4539 / MIL-STD-188-110 App C", "family": "NATO",
       "modulation": "serial PSK/QAM at 2400 Bd on 1800 Hz; 119.6 ms frames",
       "match": [
-        {"modulation": "PSK", "baud": [2400], "frame_ms": [119.6], "provenance": "vendor", "source": "WAVECOM", "frame_provenance": "observed", "frame_source": "SIGIDWIKI", "note": "frame: 256 data + 31 probe symbols. The probes are not the same in every frame, so the signal can repeat at a multiple of it instead (docs/RESEARCH.md section 3.7)"}
+        {"modulation": "PSK", "baud": [2400], "frame_ms": [119.6], "envelope": "continuous", "provenance": "vendor", "source": "WAVECOM", "frame_provenance": "observed", "frame_source": "SIGIDWIKI", "note": "frame: 256 data + 31 probe symbols. The probes are not the same in every frame, so the signal can repeat at a multiple of it instead (docs/RESEARCH.md section 3.7)"}
       ],
       "in_program": "measured only"
     },
@@ -469,7 +475,7 @@
       "name": "MIL-STD-188-110 serial / STANAG 4415", "family": "NATO",
       "modulation": "serial 8PSK at 2400 Bd on 1800 Hz; its probes repeat every 66.67 or 200 ms",
       "match": [
-        {"modulation": "PSK", "baud": [2400], "frame_ms": [66.67, 200], "provenance": "vendor", "source": "WAVECOM", "frame_provenance": "observed", "frame_source": "I56578-SCRAMBLER", "note": "frame: the scrambler restarts every 160 symbols (I56578-SCRAMBLER, quoting the standard), so the known probe symbols repeat every 160 symbols (66.67 ms) with 20 data / 20 probe frames (up to 1200 bps, and 110A-MOD) and every 480 (200 ms) with 32/16 frames (2400 and 4800 bps); the preamble is built of 200 ms segments (WAVECOM). Both periods measured on the wiki's samples (docs/RESEARCH.md section 3.7)"}
+        {"modulation": "PSK", "baud": [2400], "frame_ms": [66.67, 200], "envelope": "continuous", "provenance": "vendor", "source": "WAVECOM", "frame_provenance": "observed", "frame_source": "I56578-SCRAMBLER", "note": "frame: the scrambler restarts every 160 symbols (I56578-SCRAMBLER, quoting the standard), so the known probe symbols repeat every 160 symbols (66.67 ms) with 20 data / 20 probe frames (up to 1200 bps, and 110A-MOD) and every 480 (200 ms) with 32/16 frames (2400 and 4800 bps); the preamble is built of 200 ms segments (WAVECOM). Both periods measured on the wiki's samples (docs/RESEARCH.md section 3.7)"}
       ],
       "in_program": "measured only"
     },
@@ -493,9 +499,18 @@
       "name": "HFDL", "family": "aeronautical",
       "modulation": "burst PSK at 1800 Bd on a 1440 Hz subcarrier",
       "match": [
-        {"modulation": "PSK", "baud": [1800], "provenance": "observed", "source": "DUMPHFDL"}
+        {"modulation": "PSK", "baud": [1800], "frame_ms": [25], "provenance": "observed", "source": "DUMPHFDL",
+         "frame_provenance": "documented", "frame_source": "HFDL-DECODER", "note": "frame: 30 data and 15 known symbols, 25 ms; measured as 25.0 ms on the user's recordings (the scrambler, 120 bits, can make it repeat at 100 ms too)"}
       ],
       "in_program": "decoded (core/src/hfdl.cpp): PDUs whose frame check is right, all the time on channels a frequency list names, else on emissions 1800-3600 Hz wide. Tested on synthetic bursts of every mode and on the five recordings of the Signal Identification Wiki (19 of their 21 bursts; no 8PSK among them)"
+    },
+    {
+      "name": "PSK 1500 Bd, 93.3 ms frame (not identified)", "family": "not identified",
+      "modulation": "serial PSK at 1500 Bd, about 1.7 kHz wide; 93.33 ms frames, the first fifth of each always the same; between messages a pattern of lines 80 Hz apart",
+      "match": [
+        {"modulation": "PSK", "baud": [1500], "frame_ms": [93.33], "envelope": "continuous", "provenance": "measured", "source": "RECORDINGS-2026-12", "note": "frame: 140 symbols, 30 of them known (20 ms); on the air for hours on 4232.5, 6418, 6446, 8314 and 8588.5 kHz, and now and then on channels MIL-STD-188-110 uses (4081.5, 4154, 6620, 10324 kHz)"}
+      ],
+      "in_program": "measured only; followed by its frame as one emission (core/src/wide_signal.cpp)"
     },
     {
       "name": "Link-11 CLEW", "family": "NATO",
@@ -557,8 +572,10 @@
       "name": "SITOR-A", "family": "maritime",
       "modulation": "FSK ARQ, 100 Bd, 450 ms cycle",
       "match": [
-        {"modulation": "FSK", "shift_hz": [170], "baud": [100], "provenance": "vendor", "source": "WAVECOM"},
-        {"modulation": "FSK", "shift_hz": [300, 400, 850], "baud": [100], "provenance": "observed", "source": "SIGIDWIKI"}
+        {"modulation": "FSK", "shift_hz": [170], "baud": [100], "provenance": "vendor", "source": "WAVECOM",
+         "burst_ms": [450], "burst_provenance": "documented", "burst_source": "M476"},
+        {"modulation": "FSK", "shift_hz": [300, 400, 850], "baud": [100], "provenance": "observed", "source": "SIGIDWIKI",
+         "burst_ms": [450], "burst_provenance": "documented", "burst_source": "M476"}
       ],
       "in_program": "measured only"
     },
@@ -566,7 +583,7 @@
       "name": "PACTOR I", "family": "amateur and commercial",
       "modulation": "FSK ARQ, 200 Hz shift, 1.25 s cycle",
       "match": [
-        {"modulation": "FSK", "shift_hz": [200], "baud": [100, 200], "provenance": "vendor", "source": "WAVECOM"}
+        {"modulation": "FSK", "shift_hz": [200], "baud": [100, 200], "provenance": "vendor", "source": "WAVECOM", "burst_ms": [1250]}
       ],
       "in_program": "measured only"
     },
@@ -588,6 +605,7 @@
     },
     {
       "name": "Polish F11", "family": "Polish military (inactive since 2018)",
+      "prior": 0.1, "prior_note": "inactive since 2018",
       "modulation": "FSK 100 Bd, 625 Hz",
       "match": [
         {"modulation": "FSK", "shift_hz": [625], "baud": [100], "provenance": "observed", "source": "SIGIDWIKI"}

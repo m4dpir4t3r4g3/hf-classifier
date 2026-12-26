@@ -20,8 +20,8 @@ std::size_t pickSize(long multiple, long minSize) {
 }  // namespace
 
 Channelizer::Channelizer(double inputRate) : rate_(inputRate), outRate_(kChannelRate) {
-  if (!(inputRate >= 24000.0 && inputRate <= 100e6))
-    throw std::invalid_argument("Channelizer: sample rate out of range (24 kS/s to 100 MS/s)");
+  if (!(inputRate >= 12000.0 && inputRate <= 100e6))
+    throw std::invalid_argument("Channelizer: sample rate out of range (12 kS/s to 100 MS/s)");
   const double targetBin = inputRate <= 2.6e6 ? 15.625 : 31.25;
   const long minSize = static_cast<long>(std::ceil(inputRate / targetBin));
   // 12000 / rate = a / b in lowest terms: K = N a / b is an integer when N
@@ -165,6 +165,7 @@ void Channelizer::runBlock() {
   const uint64_t blockStart = in_ >= n_ ? in_ - n_ : 0;
   const bool full = in_ >= n_;  // the first block is half zeros
 
+  if (blockFn_ && full) blockFn_(spectrum_.data(), n_, blocks_, blockStart + n_ / 2);
   if (spectrumFn_ && full) {
     // Hann window applied in the frequency domain, bins reordered to
     // ascending frequency.

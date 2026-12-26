@@ -58,6 +58,9 @@ struct AleEvent {
   // code word decoded) but fails its CRC: encrypted (linking protection), or
   // not made to the standard. False when the burst was too weak or corrupted.
   bool intact = false;
+  // Failed: the burst's structure was recognised but its coding is not
+  // public (`text` says what it is). Local change (SDRconnect_classifier).
+  bool recognised = false;
   double snrDb = 0;        // estimated for 3G/4G bursts
   double offsetHz = 0;     // carrier offset (3G/4G) or tone offset (2G) measured
   // Raw content: the 2G word (Word2g), or the PDU bits (3G, MSB-first fields)

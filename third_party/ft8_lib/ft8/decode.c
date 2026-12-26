@@ -195,6 +195,14 @@ int ftx_find_candidates(const ftx_waterfall_t* wf, int num_candidates, ftx_candi
     int heap_size = 0;
     ftx_candidate_t candidate;
 
+    // Local change (SDRconnect_classifier): the last time offset follows the
+    // waterfall's length (up to 6 symbols past its end, as the fixed 20 did
+    // for an FT8 slot of 93 blocks), never less than upstream's 20.
+    const int num_symbols = (wf->protocol == FTX_PROTOCOL_FT4) ? FT4_NN : FT8_NN;
+    int max_time_offset = wf->num_blocks - num_symbols + 6;
+    if (max_time_offset < 20)
+        max_time_offset = 20;
+
     // Here we allow time offsets that exceed signal boundaries, as long as we still have all data bits.
     // I.e. we can afford to skip the first 7 or the last 7 Costas symbols, as long as we track how many
     // sync symbols we included in the score, so the score is averaged.
@@ -202,7 +210,7 @@ int ftx_find_candidates(const ftx_waterfall_t* wf, int num_candidates, ftx_candi
     {
         for (candidate.freq_sub = 0; candidate.freq_sub < wf->freq_osr; ++candidate.freq_sub)
         {
-            for (candidate.time_offset = -10; candidate.time_offset < 20; ++candidate.time_offset)
+            for (candidate.time_offset = -10; candidate.time_offset < max_time_offset; ++candidate.time_offset)
             {
                 for (candidate.freq_offset = 0; (candidate.freq_offset + num_tones - 1) < wf->num_bins; ++candidate.freq_offset)
                 {

@@ -2,8 +2,10 @@
 // headless), a cache of every property SDRconnect reports, and the IQ,
 // audio and spectrum streams of the primary and secondary device.
 //
-// A reader thread receives everything. Handlers run on that thread and must
-// return quickly: SDRconnect queues only about 2.5 s of IQ for a slow reader
+// A reader thread receives everything; a ping goes out when SDRconnect has
+// been quiet for kPingSeconds, and the connection is given up when it has
+// been silent for kDeadSeconds (a frozen SDRconnect never closes it).
+// Handlers run on that thread and must return quickly: SDRconnect queues only about 2.5 s of IQ for a slow reader
 // before it drops data (measured by a third party, see docs/RESEARCH.md).
 // They must not call disconnect() or connect(), which wait for that thread.
 //
@@ -104,6 +106,17 @@ class Client {
 
   IqClock::Stats iqStats(Device d) const;
   void resetIqStats(Device d);
+  // Keepalive (WebSocket::setKeepalive): a ping after this much quiet, the
+  // connection given up after this much silence.
+  static constexpr double kPingSeconds = 5.0;
+  static constexpr double kDeadSeconds = 30.0;
+  // Other times (tests); before connect().
+  void setKeepalive(double pingSeconds, double deadSeconds) {
+    pingSeconds_ = pingSeconds;
+    deadSeconds_ = deadSeconds;
+  }
+  uint64_t pingsSent() const { return ws_.pingsSent(); }
+  uint64_t pongsReceived() const { return ws_.pongsReceived(); }
   // Message counts: text messages received, binary messages per type.
   uint64_t textMessages() const { return textCount_; }
   uint64_t binaryMessages(BinaryType t) const;
@@ -122,6 +135,7 @@ class Client {
   std::thread reader_;
   std::atomic<bool> connected_{false};
   std::atomic<bool> stopping_{false};
+  double pingSeconds_ = kPingSeconds, deadSeconds_ = kDeadSeconds;
   std::string disconnectReason_;
 
   mutable std::mutex mu_;

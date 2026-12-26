@@ -36,6 +36,13 @@ Client::Handlers handlersFor(ClassifierApp& app, const bool* want, const std::at
     in.utc = b.utc;
     app.feed(rx, std::move(in));
   };
+  // What the operator hears: to a transcription, when one listens.
+  h.onAudio = [&app, want, probe](Device d, const int16_t* lr, std::size_t frames) {
+    if (probe->load()) return;
+    const int rx = d == Device::Primary ? 0 : 1;
+    if (!want[rx]) return;
+    app.feedAudio(rx, lr, frames, nowUtc() - static_cast<double>(frames) / 48000.0);
+  };
   return h;
 }
 
@@ -43,10 +50,19 @@ Client::Handlers handlersFor(ClassifierApp& app, const bool* want, const std::at
 
 SdrconnectSource::SdrconnectSource(ClassifierApp& app) : app_(app), client_(handlersFor(app, want_, &probeLevels_)) {
   app_.setControl([this](int rx, const std::string& cmd, const std::vector<JsonField>& a) { return control(rx, cmd, a); });
+  app_.setTuning([this](int rx, double& vfo, std::string& mode) {
+    const Device d = rx == 0 ? Device::Primary : Device::Secondary;
+    const auto v = client_.cached(prop::kVfoFrequency, d);
+    const auto m = client_.cached(prop::kDemodulator, d);
+    vfo = v ? std::atof(v->c_str()) : 0;
+    mode = m.value_or("");
+    return v.has_value();
+  });
 }
 
 SdrconnectSource::~SdrconnectSource() {
   app_.setControl(nullptr);
+  app_.setTuning(nullptr);
   client_.disconnect();
   headless_.stop();
 }
@@ -75,6 +91,16 @@ std::string SdrconnectSource::control(int rx, const std::string& cmd, const std:
     if (!got || std::atof(got->c_str()) != std::atof(centre.c_str()))
       return "refused_centre:" + got.value_or("");
     return "";
+  }
+  if (cmd == "audio") {
+    // SDRconnect's audio stream (both receivers'; each message says whose),
+    // for a transcription; kept on across reconnections.
+    audioOn_ = jsonField(a, "on") == "1";
+    if (audioOn_) {
+      client_.requestProperty(prop::kVfoFrequency, d);
+      client_.requestProperty(prop::kDemodulator, d);
+    }
+    return client_.enableAudio(audioOn_) ? "" : "not_connected";
   }
   if (cmd != "listen") return "unknown_command";
   const double f = std::atof(jsonField(a, "freq").c_str());
@@ -262,6 +288,17 @@ bool SdrconnectSource::awaitRadio(const SdrconnectOptions& opt, const std::funct
   }
 }
 
+// SDRconnect's receiver not started (its play button not pressed): it sends
+// no IQ until it is, which the user had to remember before starting this
+// program (2026-11-29). Started from here, as the play button would be.
+bool SdrconnectSource::startReceiver() {
+  const auto started = client_.query(prop::kStarted, Device::Primary, 1500);
+  if (!started || *started != "false") return false;
+  std::printf("SDRconnect: its receiver is not started: starting it\n");
+  std::fflush(stdout);
+  return client_.setDeviceStream(true);
+}
+
 bool SdrconnectSource::setUp(const SdrconnectOptions& opt) {
   if (!opt.dualSerial.empty()) {
     client_.selectDeviceSerial(opt.dualSerial + ":Dual");
@@ -286,6 +323,8 @@ bool SdrconnectSource::setUp(const SdrconnectOptions& opt) {
     app_.setReceiver(rx, dev + (want_[0] && want_[1] ? (rx == 0 ? ", tuner 1" : ", tuner 2") : ""), canControl);
   }
   if (!client_.enableIq(true)) return false;
+  if (audioOn_) client_.enableAudio(true);
+  if (canControl) startReceiver();
   std::printf("SDRconnect reports: %s\n", describe().c_str());
   std::fflush(stdout);
   state(canControl ? "connected" : "view_only", dev);
@@ -295,15 +334,22 @@ bool SdrconnectSource::setUp(const SdrconnectOptions& opt) {
 void SdrconnectSource::run(const SdrconnectOptions& opt, const std::function<bool()>& stop) {
   want_[0] = opt.tuner[0];
   want_[1] = opt.tuner[1];
+  client_.setKeepalive(opt.keepalivePingSeconds, opt.keepaliveDeadSeconds);
   lastState_.clear();
   const bool local = isLocalHost(opt.host);
   const std::string where = opt.host + ":" + std::to_string(opt.port);
   bool wasConnected = false;
+  // Why this program closed the connection itself ("" when it was lost).
+  std::string droppedBecause;
   double nextTry = 0, headlessSince = -1, lastLaunch = -1e9;
   // Connected: when IQ last arrived, and whether a radio was selected for it.
   double connectedAt = -1, lastIqAt = -1;
   uint64_t lastIq = 0;
   bool selectedRadio = false, reportedNoIq = false;
+  // IQ stopped while connected: asked for again (once), then connected
+  // afresh; how many times in a row that brought nothing.
+  bool askedAgain = false;
+  int noIqReconnects = 0;
   bool headlessReported = true;
   state("connecting");
   while (!stop()) {
@@ -329,6 +375,8 @@ void SdrconnectSource::run(const SdrconnectOptions& opt, const std::function<boo
       if (iq != lastIq) {
         lastIq = iq;
         lastIqAt = now;
+        askedAgain = false;
+        noIqReconnects = 0;
         if (reportedNoIq) {
           reportedNoIq = false;
           std::printf("SDRconnect: IQ arrives now\n");
@@ -349,7 +397,10 @@ void SdrconnectSource::run(const SdrconnectOptions& opt, const std::function<boo
         std::fflush(stdout);
         client_.selectDeviceIndex(0);
         std::this_thread::sleep_for(std::chrono::seconds(3));
-        if (!setUp(opt)) client_.disconnect();
+        if (!setUp(opt)) {
+          droppedBecause = "the set-up after selecting the radio failed";
+          client_.disconnect();
+        }
         connectedAt = steadyNow();
         lastIqAt = -1;
         continue;
@@ -360,10 +411,39 @@ void SdrconnectSource::run(const SdrconnectOptions& opt, const std::function<boo
         std::fprintf(stderr, "SDRconnect: connected, but no IQ arrives (%s)\n", what.c_str());
         state("no_iq", what);
       }
+      // IQ that stopped (SDRconnect's device reset or reopened, its stream
+      // switched off): asked for again; if that brings nothing, connected
+      // afresh (the set-up again), and so on every noIqReconnectSeconds
+      // (every 60 s after three such attempts in a row).
+      if (!askedAgain) {
+        askedAgain = true;
+        std::fprintf(stderr, "SDRconnect: no IQ for %.0f s: asking for it again\n", since);
+        client_.enableIq(false);
+        client_.enableIq(true);
+        startReceiver();  // stopped meanwhile (its play button)
+        for (Device d : {Device::Primary, Device::Secondary}) {
+          client_.requestProperty(prop::kSampleRate, d);
+          client_.requestProperty(prop::kCenterFrequency, d);
+        }
+        continue;
+      }
+      if (since >= opt.noIqReconnectSeconds) {
+        ++noIqReconnects;
+        std::fprintf(stderr, "SDRconnect: no IQ for %.0f s: connecting afresh (attempt %d)\n", since, noIqReconnects);
+        std::fflush(stderr);
+        droppedBecause = "no IQ";
+        client_.disconnect();
+        nextTry = steadyNow() + (noIqReconnects > 3 ? 60.0 : opt.retrySeconds);
+        askedAgain = false;
+      }
       continue;
     }
     if (wasConnected) {
-      std::fprintf(stderr, "SDRconnect connection lost (%s); reconnecting\n", client_.disconnectReason().c_str());
+      if (!droppedBecause.empty())
+        std::fprintf(stderr, "SDRconnect: closed the connection (%s); connecting again\n", droppedBecause.c_str());
+      else
+        std::fprintf(stderr, "SDRconnect connection lost (%s); reconnecting\n", client_.disconnectReason().c_str());
+      droppedBecause.clear();
       app_.flushReceivers();
       wasConnected = false;
       state("connecting");
@@ -386,7 +466,10 @@ void SdrconnectSource::run(const SdrconnectOptions& opt, const std::function<boo
         nextTry = steadyNow() + std::max(opt.retrySeconds, 10.0);
         continue;
       }
-      if (!setUp(opt)) client_.disconnect();
+      if (!setUp(opt)) {
+        droppedBecause = "the set-up failed";
+        client_.disconnect();
+      }
       connectedAt = steadyNow();
       lastIqAt = -1;
       lastIq = iqMessages();

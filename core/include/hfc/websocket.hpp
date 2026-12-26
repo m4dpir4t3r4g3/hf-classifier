@@ -87,6 +87,18 @@ class WebSocket {
   // reassembling fragments). False when the connection closed or failed;
   // `error` then says why.
   bool receive(WsMessage& msg, std::string* error);
+  // Keepalive, for a client whose peer may hang or vanish without closing
+  // (a frozen program, a connection dropped on the way: the socket then
+  // waits for ever): set after connect(), it makes receive() send a ping
+  // when nothing has come for `pingSeconds`, and fail ("no data for N s")
+  // when nothing at all (a pong included) has come for `deadSeconds`.
+  // 0 turns it off (the default).
+  void setKeepalive(double pingSeconds, double deadSeconds);
+  // Pings sent by the keepalive, and pongs received (tests, the log).
+  uint64_t pingsSent() const { return pings_; }
+  uint64_t pongsReceived() const { return pongs_; }
+  // Whether pings are answered (on by default; off: a frozen peer, for tests).
+  void setAnswerPings(bool on) { answerPings_ = on; }
   // Unblocks receive() in another thread and closes the connection.
   void shutdown();
 
@@ -108,6 +120,9 @@ class WebSocket {
   std::atomic<bool> closeSent_{false};  // a Close is sent once (RFC 6455 section 5.5.1)
   std::mutex sendMutex_;
   std::mt19937 rng_;
+  double pingSeconds_ = 0, deadSeconds_ = 0;
+  std::atomic<uint64_t> pings_{0}, pongs_{0};
+  std::atomic<bool> answerPings_{true};
 };
 
 }  // namespace hfc

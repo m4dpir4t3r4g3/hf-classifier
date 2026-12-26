@@ -45,6 +45,29 @@ TEST(drm_robustness_modes) {
   CHECK(detect(a, 8000, 1600) == 'B');
 }
 
+// A telegraph at 50 Bd: its bit of 20 ms is as long as mode C's symbol, and
+// like itself 14.66 ms on for the length of a guard interval.
+TEST(drm_not_in_a_telegraph) {
+  for (const double baud : {50.0, 60.0, 75.0})
+    for (const bool idle : {false, true}) {
+      std::mt19937 rng(5);
+      std::vector<float> a;
+      double ph = 0, f = 1400;
+      const double bit = 12000 / baud;
+      for (int s = 0; s < static_cast<int>(12 * baud); ++s) {
+        f = idle ? (s % 2 ? 1400.0 : 1600.0) : (rng() % 2 ? 1400.0 : 1600.0);
+        while (static_cast<double>(a.size()) < (s + 1) * bit) {
+          ph += 2 * 3.14159265358979 * f / 12000;
+          a.push_back(static_cast<float>(0.4 * std::cos(ph)));
+        }
+      }
+      addNoise(a, 0.05, 6);
+      const char got = detect(a, 12000, 1500);
+      std::printf("    %.0f Bd%s: %c\n", baud, idle ? ", idling" : "", got ? got : '-');
+      CHECK(got == 0);
+    }
+}
+
 TEST(drm_not_in_other_signals) {
   // Noise; an SSTV picture; single-carrier PSK at 2400 Bd.
   std::vector<float> noise(12000 * 12, 0.0f);

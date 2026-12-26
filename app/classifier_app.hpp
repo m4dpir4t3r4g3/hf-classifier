@@ -7,9 +7,12 @@
 //        emissions, decodes --> Store (SQLite) and every browser (WebSocket)
 //        waterfall rows       --> every browser (dropped for slow ones)
 //   browser commands ("listen", "tune") --> the ControlFn the source set
+//   "transcribe" --> the source's audio stream (what the operator hears)
+//        --> Transcriber (whisper.cpp) --> "Transcript" decodes
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -25,7 +28,9 @@
 #include "hfc/json.hpp"
 #include "hfc/pipeline.hpp"
 #include "hfc/store.hpp"
+#include "hfc/transcriber.hpp"
 #include "hfc/web_server.hpp"
+#include "auto_recorder.hpp"
 
 namespace hfc {
 
@@ -46,7 +51,9 @@ class ClassifierApp {
     double maxQueueSeconds = 5;  // IQ waiting per receiver before blocks are dropped
   };
   // A command from the UI for receiver `rx`: "listen" (freq, mode, bw) or
-  // "tune" (centre). Returns "" on success, else why not.
+  // "tune" (centre); from the app itself "audio" (on: "1" or "0"), the
+  // receiver's audio stream for a transcription. Returns "" on success, else
+  // why not.
   using ControlFn = std::function<std::string(int rx, const std::string& cmd, const std::vector<JsonField>& args)>;
 
   ClassifierApp();
@@ -68,6 +75,9 @@ class ClassifierApp {
   }
   // From any thread. Blocks beyond maxQueueSeconds are dropped (counted).
   void feed(int rx, IqInput block);
+  // The receiver's audio, 48 kHz stereo (SDRconnect's audio stream), from
+  // the source's thread: to the transcription when it listens to `rx`.
+  void feedAudio(int rx, const int16_t* lr, std::size_t frames, double utc);
   // Waits until every queued block has been processed (playback, tests).
   void drain();
   // End of the input on every receiver: emissions end, decoders flush.
@@ -97,9 +107,24 @@ class ClassifierApp {
   // Where the UI's "record" command writes (SigMF, the receiver's whole IQ);
   // "" (the default) refuses it. `allowed` false refuses it too (the demo).
   void setRecordings(const std::string& folder, bool allowed);
+  // Automatic recording (auto_recorder.hpp): the rules, and the folder the
+  // recordings go to ("" or rules.on false: none). Applied at once; what is
+  // being recorded is finished and judged first.
+  void setAutoRecord(const AutoRecordRules& rules, const std::string& folder);
+  // {"type":"autorecord",...AutoRecordShared::json()..., "now":[the
+  // recordings running]}, as the browsers get it.
+  std::string autoRecordJson() const;
   // Where received pictures (radiofax) are written as PNG files, served
   // to the UI under /pictures/; "" (the default): they are not kept.
   void setPictures(const std::string& folder);
+  // The interference model the receivers share (in the pipeline's config),
+  // saved to `path` every five minutes ("" = not kept: a recording's lines
+  // are its own).
+  void setInterference(std::shared_ptr<InterferenceModel> model, const std::string& path);
+  // How long the log is kept (Settings: logKeepDays, logMaxMegabytes; 0: no
+  // limit), applied at once: Store::trim once a minute, every 2 s while it
+  // is behind. Its size is in the status ("log_mb").
+  void setLogRetention(int keepDays, int maxMegabytes);
   // What the decoders spend the processing on (DecoderHost::Config's
   // maxSessions, measureUnknown, giveUpSeconds, minSnrDb, disabled): for
   // every receiver, from its next block.
@@ -107,6 +132,10 @@ class ClassifierApp {
   // Where the processing goes, per receiver, as the UI shows it (the last
   // "usage" message of each).
   std::string usageJson() const;
+  // Where the processing went since the start, per receiver, as text (the
+  // end of a playback): "receiver 1: 12.3 s of processing for 120.0 s of
+  // IQ (10.3 %): decoder CW 4.1 s, ...", a line each.
+  std::string processingSummary() const;
   // The lists the UI's "download_databases" fetches into the frequency
   // folder (by default KiwiSDR's community labels and their categories,
   // and EiBi's schedule of the current season), each kept only if it reads
@@ -118,6 +147,29 @@ class ClassifierApp {
   };
   void setDownloads(std::vector<Download> downloads);
   static std::vector<Download> defaultDownloads(double unixTime);
+  // EiBi's season at a time ("B26": from the last Sunday of October 2026 to
+  // the last Sunday of March 2027; "A27" after it), and the season a list's
+  // name gives ("sked-b26.csv", "EiBi B26 (built in)"; "" if none).
+  static std::string eibiSeasonAt(double unixTime);
+  static std::string eibiSeasonOf(const std::string& listName);
+  // Voice transcription (hfc/transcriber.hpp): the UI's "transcribe" (rx,
+  // on "1"/"0") transcribes what receiver rx's operator hears, until turned
+  // off; one receiver at a time. `modelFolders` are searched in order for
+  // the model (Transcriber::findModel). The lines are decodes ("Transcript",
+  // at the receiver's VFO, the text "[language, mode] words"); the browsers
+  // also get "transcription" messages with the state. `tuning` (optional)
+  // tells the receiver's VFO and demodulator.
+  struct Transcription {
+    std::vector<std::string> modelFolders;
+    std::string language = "auto";
+    int threads = 0;  // 0: Transcriber::defaultThreads()
+    bool speechFilter = true;
+    bool clean = true;  // VoiceCleaner first
+  };
+  void setTranscription(const Transcription& t);
+  using TuningFn = std::function<bool(int rx, double& vfoHz, std::string& mode)>;
+  void setTuning(TuningFn fn);
+  std::string transcriptionJson() const;
   // Opens a folder in the system's file manager (the UI's "open_folder").
   void setFolderOpener(std::function<void(const std::string&)> open);
   // The UI's "diagnostics" command: `make` writes a diagnostic report
@@ -142,7 +194,26 @@ class ClassifierApp {
   void onWsMessage(int client, const std::string& text);
   HttpResponse apiEmissions(const HttpRequest& q);
   HttpResponse apiDecodes(const HttpRequest& q);
-  HttpResponse apiExport(const HttpRequest& q, bool csv);
+  // A frequency's register from the whole log (all runs): the emissions
+  // within `width` Hz of `hz` and their decodes, newest first (a marker's
+  // history: when its station was on the air and what was read).
+  HttpResponse apiMarkerHistory(const HttpRequest& q);
+  // The radio log (hfc/traffic_log.hpp) between `from` and `to` (UTC), with
+  // the user's values: {"entries":[{"auto":{...},"edit":{...}}]}; and the
+  // UI's "log_save": the user's values for an entry ("" takes them back).
+  HttpResponse apiRadioLog(const HttpRequest& q);
+  // The latest half minute between `lo` and `hi` (Hz) at full resolution,
+  // later than `since` (FineHistory::rows).
+  HttpResponse apiZoom(const HttpRequest& q);
+  std::string saveLogEntry(const std::vector<JsonField>& args);
+  // A marker's Morse decoder learnt its station's speed: kept in the marker
+  // (my_markers.json "cw_wpm"), at most once a minute and only when it
+  // changed by 1.5 WPM or more.
+  void onMarkerSpeed(const std::string& marker, double wpm);
+  // ... a lock's (locks.json "cw_wpm"), likewise.
+  void onLockSpeed(const std::string& lock, double wpm);
+  enum class ExportAs { Csv, Json, Rows };
+  HttpResponse apiExport(const HttpRequest& q, ExportAs as);
   HttpResponse apiMarkers(const HttpRequest& q);
   std::string databasesJson() const;
   std::string tasksJson() const;
@@ -155,10 +226,18 @@ class ClassifierApp {
   void reloadRules();
   std::string saveMarker(const std::vector<JsonField>& args);
   std::string deleteMarker(const std::string& id);
+  // The user's locks: locks.json in the frequency folder (DecodeLock); the
+  // decoders a lock can have, with their usual band.
+  std::string locksJson() const;
+  std::string saveLock(const std::vector<JsonField>& args);
+  std::string deleteLock(const std::string& id);
   void reloadDatabases();
   void runDownloads();
   void runDiagnostics(bool rates);
   std::string recordingJson(const Receiver& r) const;
+  void broadcastAutoRecord();
+  std::string transcribe(int rx, bool on);
+  void onTranscript(int rx, const TranscriptLine& line);
   std::string record(int rx, const std::vector<JsonField>& args);
   void recordBlock(Receiver& r, const IqInput& b);
   void stopRecording(Receiver& r, const char* why);
@@ -171,6 +250,8 @@ class ClassifierApp {
   WebServer web_;
   mutable std::mutex storeMu_;
   Store store_;
+  // Before the receivers: their automatic recorders use it to the end.
+  AutoRecordShared autoShared_;
   std::map<int, std::unique_ptr<Receiver>> rx_;
   mutable std::mutex rxMu_;
   std::mutex controlMu_;  // held while a command runs, so the source cannot go away under it
@@ -183,9 +264,20 @@ class ClassifierApp {
   SettingsHandler settingsApply_;
   std::function<void()> reconnect_;
   std::shared_ptr<const FrequencyList> frequencies_;
+  std::shared_ptr<InterferenceModel> interference_;
+  std::string interferencePath_;
+  std::chrono::steady_clock::time_point interferenceSaved_ = std::chrono::steady_clock::now();
+  int logKeepDays_ = 0, logMaxMb_ = 0;  // under sideMu_, as the two below
+  std::chrono::steady_clock::time_point logTrimmed_{};
+  bool logBehind_ = false;
+  std::atomic<double> logUsedMb_{0};
+  std::atomic<long long> session_{0};  // this run's session in the log (in the status: a browser sees a restart)
+  std::mutex markerSpeedMu_;
+  std::map<std::string, std::pair<double, double>> markerSpeedSaved_;  // marker -> (wpm, unix time) last written
+  std::map<std::string, std::pair<double, double>> lockSpeedSaved_;    // lock -> (wpm, unix time) last written
   std::function<std::shared_ptr<const FrequencyList>()> frequencyReload_;
   std::function<void(const std::string&)> openFolder_;
-  std::string frequenciesFolder_, recordingsFolder_, picturesFolder_;
+  std::string frequenciesFolder_, recordingsFolder_, picturesFolder_, autoFolder_;
   bool recordingAllowed_ = false;
   std::vector<Download> downloads_;
   std::thread downloadThread_;
@@ -195,6 +287,17 @@ class ClassifierApp {
   std::string reportsFolder_;
   std::thread diagnosticsThread_;
   std::atomic<bool> diagnosing_{false};
+  // Transcription. transcribeMu_ serialises the commands; transcribeInfoMu_
+  // guards the settings and the last error, which the transcriber's thread
+  // reads too (never while holding transcribeMu_: stop() waits for it).
+  std::mutex transcribeMu_;
+  mutable std::mutex transcribeInfoMu_;
+  Transcription transcription_;
+  TuningFn tuning_;
+  std::string transcribeError_;
+  Transcriber transcriber_;
+  std::atomic<int> transcribeRx_{-1};
+  std::thread transcribeStop_;  // finishes the last stretch after "off"
 };
 
 // The user's own markers: the file in the frequency folder, and reading it

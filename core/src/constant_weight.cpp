@@ -10,6 +10,9 @@ bool ConstantWeightParser::bit(bool one) {
   word_ = static_cast<uint8_t>(((word_ << 1) | (one ? 1 : 0)) & 0x7F);
   ++count_;
   if (count_ < 7 || found_) return false;
+  // (The two tones in turn, a telegraph's idling: of no weight's evidence,
+  // though every other such word has four ones.)
+  if (word_ == 0x55 || word_ == 0x2A) return false;
   int weight = 0;
   for (int b = 0; b < 7; ++b) weight += (word_ >> b) & 1;
   const auto al = static_cast<std::size_t>(count_ % 7);

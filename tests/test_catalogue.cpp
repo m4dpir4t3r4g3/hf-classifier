@@ -1,6 +1,8 @@
 // The catalogue matcher: features of known modes against the embedded
 // catalogue/modes.json.
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <string>
 
 #include "hfc/catalogue.hpp"
@@ -140,4 +142,86 @@ TEST(catalogue_tells_serial_modems_apart_by_their_frame) {
   mc.frameMs = 150;
   CHECK(!lists(c.match(mc, 10), "STANAG 4529"));
   CHECK(c.match(feat("", 0, 0, 0)).empty());
+}
+
+// ARQ's burst period tells SITOR-A from the other 100 Bd / 170 Hz FSK modes
+// (NAVTEX, DSC, CODAN Selcal: all the same shift and rate).
+TEST(catalogue_tells_sitor_a_by_its_bursts) {
+  EmissionFeatures f = feat("FSK", 2, 170, 100);
+  const auto without = Catalogue::builtin().match(f);
+  CHECK(!without.empty() && without.front().mode != "SITOR-A");
+  f.burstMs = 452;
+  f.burstOnMs = 210;
+  const auto with = Catalogue::builtin().match(f);
+  CHECK(!with.empty() && with.front().mode == "SITOR-A" && with.front().burst);
+  f.burstMs = 1250;
+  const auto pactor = Catalogue::builtin().match(feat("FSK", 2, 200, 200));
+  EmissionFeatures g = feat("FSK", 2, 200, 200);
+  g.burstMs = 1247;
+  const auto pactorBursts = Catalogue::builtin().match(g);
+  CHECK(!pactorBursts.empty() && pactorBursts.front().mode == "PACTOR I" && pactorBursts.front().burst);
+  (void)pactor;
+}
+
+// The modes as probabilities (Catalogue::score), against the prototype the
+// weights were fitted with (C:/src/hf-eval/p4/score.py; the same numbers).
+TEST(catalogue_scores_modes_as_probabilities) {
+  auto prob = [](const CatalogueScore& s, const std::string& mode) {
+    for (const auto& m : s.modes)
+      if (m.mode == mode) return m.probability;
+    return 0.0;
+  };
+  const Catalogue& c = Catalogue::builtin();
+  // A keyed carrier: Morse, also in an amateur band (where Feld Hell is
+  // likelier than elsewhere, still rare).
+  EmissionFeatures ook;
+  ook.valid = true;
+  ook.modulation = "OOK";
+  const auto a = c.score(ook, 7.010e6, {});
+  std::printf("    OOK at 7010 kHz: %s %.3f, %s %.3f, none %.3f\n", a.modes[0].mode.c_str(), a.modes[0].probability,
+              a.modes[1].mode.c_str(), a.modes[1].probability, a.none);
+  CHECK(a.modes[0].mode == "CW" && std::fabs(a.modes[0].probability - 0.841) < 0.01);
+  CHECK(std::fabs(prob(a, "Feld Hell") - 0.094) < 0.01 && std::fabs(a.none - 0.020) < 0.005);
+  // 100 Bd / 170 Hz FSK in bursts every 450 ms: SITOR-A.
+  EmissionFeatures arq = feat("FSK", 2, 170, 100);
+  arq.burstMs = 452;
+  const auto b = c.score(arq, 8.4e6, {});
+  CHECK(b.modes[0].mode == "SITOR-A" && std::fabs(b.modes[0].probability - 0.991) < 0.005);
+  // 2400 Bd PSK with STANAG 4285's frame.
+  EmissionFeatures s4285 = feat("PSK", 0, 0, 2400);
+  s4285.frameMs = 106.7;
+  const auto d = c.score(s4285, 6.4e6, {});
+  CHECK(d.modes[0].mode == "STANAG 4285" && std::fabs(d.modes[0].probability - 0.987) < 0.005);
+  // 2400 Bd PSK without a frame: 3G ALE and the continuous modems alike,
+  // unless it comes in bursts (3G ALE) ...
+  EmissionFeatures psk = feat("PSK", 0, 0, 2400);
+  psk.envelopeCv = 0.5;
+  psk.offFraction = 0.08;
+  const auto flat = c.score(psk, 7.0e6, {});
+  CHECK(std::fabs(prob(flat, "ALE 3G / 4G (WALE)") - prob(flat, "STANAG 4285")) < 1e-9);
+  psk.envelopeCv = 1.1;
+  psk.offFraction = 0.5;
+  const auto bursts = c.score(psk, 7.0e6, {});
+  std::printf("    bursty 2400 Bd PSK: %s %.3f, none %.3f\n", bursts.modes[0].mode.c_str(), bursts.modes[0].probability,
+              bursts.none);
+  CHECK(bursts.modes[0].mode == "ALE 3G / 4G (WALE)" && bursts.modes[0].probability > 0.4 &&
+        bursts.modes[0].probability > 3 * bursts.none);  // (Link-11 SLEW, not said either way, shares the rest)
+  // ... and STANAG 4285's frame still wins over bursts.
+  s4285.envelopeCv = 1.1;
+  s4285.offFraction = 0.5;
+  CHECK(c.score(s4285, 6.4e6, {}).modes[0].mode == "STANAG 4285");
+  // A plain carrier: none of them.
+  EmissionFeatures carrier;
+  carrier.valid = true;
+  carrier.modulation = "carrier";
+  const auto e = c.score(carrier, 10.0e6, {});
+  CHECK(std::fabs(e.none - 0.670) < 0.01 && std::fabs(prob(e, "CW") - 0.026) < 0.005);
+  // The same FSK where a list names NAVTEX.
+  const auto g = c.score(feat("FSK", 2, 170, 100), 8.424e6, {"NAVTEX / SITOR-B"});
+  CHECK(g.modes[0].mode == "NAVTEX / SITOR-B" && std::fabs(g.modes[0].probability - 0.924) < 0.01);
+  // Probabilities and none add up to 1 over every mode.
+  const auto all = c.score(arq, 8.4e6, {}, 1000);
+  double sum = all.none;
+  for (const auto& m : all.modes) sum += m.probability;
+  CHECK(std::fabs(sum - 1.0) < 1e-6);
 }

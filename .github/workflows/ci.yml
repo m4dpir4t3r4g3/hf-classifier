@@ -99,8 +99,25 @@ jobs:
         run: |
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
               -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Voice transcription models (the installer's optional component)
+        # Too big for the repository: Whisper small quantised to 8 bits
+        # (MIT, ggerganov/whisper.cpp) and Silero VAD (MIT, ggml-org), as
+        # published on Hugging Face, checked against their SHA-256.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force models | Out-Null
+          $files = @{
+            "ggml-small-q8_0.bin"    = @("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin", "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f");
+            "ggml-silero-v5.1.2.bin" = @("https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin", "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf")
+          }
+          foreach ($name in $files.Keys) {
+            Invoke-WebRequest -Uri $files[$name][0] -OutFile "models\$name"
+            $hash = (Get-FileHash "models\$name" -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $files[$name][1]) { throw "${name}: SHA-256 $hash, expected $($files[$name][1])" }
+          }
       - name: Configure
-        run: cmake -S . -B build -A x64
+        run: cmake -S . -B build -A x64 "-DHFC_MODEL_DIR=${{ github.workspace }}/models"
       - name: Build
         run: cmake --build build --config Release -j
       - name: Test
@@ -120,7 +137,9 @@ jobs:
           $dir = "$env:ProgramFiles\HF Classifier"
           $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
           foreach ($f in "$dir\HFClassifier.exe", "$dir\hf_classifier.exe", "$dir\sdrc_probe.exe", "$dir\sdrc_record.exe",
-                         "$dir\README.txt", "$dir\THIRD_PARTY_NOTICES.txt", "$dir\Uninstall.exe",
+                         "$dir\README.txt", "$dir\LICENSE.txt", "$dir\THIRD_PARTY_NOTICES.txt", "$dir\Uninstall.exe",
+                         "$dir\whisper.dll", "$dir\ggml.dll", "$dir\ggml-base.dll", "$dir\ggml-cpu-x64.dll", "$dir\ggml-cpu-haswell.dll",
+                         "$dir\models\ggml-small-q8_0.bin", "$dir\models\ggml-silero-v5.1.2.bin",
                          "$menu\HF Classifier.lnk", "$menu\HF Classifier demo.lnk", "$menu\HF Classifier diagnostic report.lnk",
                          "$menu\StartUp\HF Classifier.lnk", "$env:PUBLIC\Desktop\HF Classifier.lnk",
                          "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HFClassifier") {
@@ -172,7 +191,8 @@ jobs:
           python -c "import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); r = json.loads(z.read('report.json')); print(r['mode'], r['probe']); assert r['mode'] == 'live'; assert r['probe']['skipped'].startswith('not_connected'); assert len(z.read('hf_classifier.log')) > 0, 'the running program log is empty in the report'" "$zip"
           Start-Process "$dir\Uninstall.exe" -ArgumentList "/S", "_?=$dir" -Wait
           if (-not $p.WaitForExit(15000)) { throw "the uninstaller did not close HFClassifier.exe" }
-          foreach ($f in "$dir\HFClassifier.exe", "$dir\hf_classifier.exe", "$menu\HF Classifier.lnk", "$menu\HF Classifier demo.lnk",
+          foreach ($f in "$dir\HFClassifier.exe", "$dir\hf_classifier.exe", "$dir\whisper.dll", "$dir\models",
+                         "$menu\HF Classifier.lnk", "$menu\HF Classifier demo.lnk",
                          "$menu\HF Classifier diagnostic report.lnk",
                          "$menu\StartUp\HF Classifier.lnk", "$env:PUBLIC\Desktop\HF Classifier.lnk",
                          "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HFClassifier") {
@@ -190,6 +210,7 @@ jobs:
             build/Release/sdrc_probe.exe
             build/Release/sdrc_record.exe
             build/Release/fake_sdrconnect.exe
+            build/Release/hfc_transcribe.exe
 
   release:
     name: GitHub release (on a version tag, or asked for when started by hand)

@@ -1,6 +1,7 @@
 #include "classifier_app.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +12,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "hfc/traffic_log.hpp"
+#include "hfc/fine_history.hpp"
 #include "hfc/http_get.hpp"
 #include "hfc/sigmf.hpp"
 
@@ -47,6 +50,7 @@ Query queryOf(const HttpRequest& r) {
   if (it != r.query.end()) q.label = it->second;
   it = r.query.find("text");
   if (it != r.query.end()) q.text = it->second;
+  q.decodedOnly = param(r, "decoded", 0) > 0;
   q.limit = static_cast<int>(std::clamp(param(r, "limit", 1000), 1.0, 100000.0));
   return q;
 }
@@ -90,6 +94,7 @@ std::string emissionJson(int rx, const char* event, const Emission& e, const std
          ",\"occ_lo\":" + num(e.occLoHz, 1) + ",\"occ_hi\":" + num(e.occHiHz, 1) +
          ",\"snr\":" + num(e.meanSnrDb, 1) + ",\"peak\":" + num(e.peakSnrDb, 1) + ",\"duty\":" + num(e.duty, 2) +
          ",\"drift\":" + num(e.driftHzPerSecond, 3) + ",\"label\":" + jsonQuote(label) +
+         (e.mergedInto ? ",\"merged_into\":" + std::to_string(e.mergedInto) : std::string()) +
          (features.empty() ? std::string() : ",\"features\":" + features) + "}";
 }
 
@@ -97,7 +102,7 @@ std::string decodeJson(int rx, const DecodeEvent& d) {
   return std::string("{\"type\":\"decode\",\"rx\":") + std::to_string(rx) + ",\"id\":" + std::to_string(d.emissionId) +
          ",\"utc\":" + num(d.utc, 3) + ",\"decoder\":" + jsonQuote(d.decoder) + ",\"freq\":" + num(d.freqHz, 1) +
          ",\"quality\":" + num(d.quality, 2) + ",\"first\":" + (d.first ? "true" : "false") +
-         ",\"text\":" + jsonQuote(d.text) + "}";
+         (d.lock.empty() ? std::string() : ",\"lock\":" + jsonQuote(d.lock)) + ",\"text\":" + jsonQuote(d.text) + "}";
 }
 
 std::vector<uint8_t> waterfallMessage(int rx, const WaterfallRow& row) {
@@ -141,6 +146,7 @@ struct ClassifierApp::Receiver {
   double droppedSeconds = 0;  // of IQ dropped because processing fell behind, under m
   bool busy = false, stop = false, flush = false;
   double rate = 0, centre = 0;
+  FineHistory fine;  // for the window's close view (/api/zoom)
   // Emissions now active, with their label and features, for browsers that connect.
   struct Active {
     Emission e;
@@ -160,6 +166,9 @@ struct ClassifierApp::Receiver {
   std::chrono::steady_clock::time_point lastUsageAt = std::chrono::steady_clock::now();
   std::map<uint64_t, double> lastSessionCpu;
   std::string usageJson;
+  // Where the processing went since the start, and the seconds of IQ (under recMu).
+  std::map<std::string, double> totals;
+  double totalsIq = 0;
   // The recording asked for (under m), and the one running (the receiver's
   // thread writes; the numbers for the UI under recMu).
   struct RecordRequest {
@@ -172,6 +181,8 @@ struct ClassifierApp::Receiver {
   bool recording = false;
   double recSeconds = 0, recWanted = 0, recMarkHz = 0, recLastSent = 0;
   std::string recTask, recFile, recEnded;  // recEnded: why the last one stopped
+  // Automatic recording (the receiver's thread only).
+  std::unique_ptr<AutoRecorder> autoRec;
 };
 
 ClassifierApp::ClassifierApp() = default;
@@ -181,8 +192,12 @@ bool ClassifierApp::start(const Config& cfg, const std::string& source, std::str
   cfg_ = cfg;
   source_ = source;
   if (!store_.open(cfg.dbPath, error)) return false;
+  logUsedMb_ = store_.usedBytes() / 1e6;
   store_.beginSession(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(),
                       source, 0, 0);
+  session_ = store_.session();
+  cfg_.pipeline.decoders.markerTiming = [this](const std::string& marker, double wpm) { onMarkerSpeed(marker, wpm); };
+  cfg_.pipeline.decoders.lockTiming = [this](const std::string& lock, double wpm) { onLockSpeed(lock, wpm); };
   web_.handle("/", [](const HttpRequest&) {
     HttpResponse r;
     r.contentType = "text/html; charset=utf-8";
@@ -198,8 +213,12 @@ bool ClassifierApp::start(const Config& cfg, const std::string& source, std::str
   web_.handle("/api/status", [this](const HttpRequest&) { return json(statusJson()); });
   web_.handle("/api/emissions", [this](const HttpRequest& q) { return apiEmissions(q); });
   web_.handle("/api/decodes", [this](const HttpRequest& q) { return apiDecodes(q); });
-  web_.handle("/export.csv", [this](const HttpRequest& q) { return apiExport(q, true); });
-  web_.handle("/export.json", [this](const HttpRequest& q) { return apiExport(q, false); });
+  web_.handle("/api/marker_history", [this](const HttpRequest& q) { return apiMarkerHistory(q); });
+  web_.handle("/api/radio_log", [this](const HttpRequest& q) { return apiRadioLog(q); });
+  web_.handle("/api/zoom", [this](const HttpRequest& q) { return apiZoom(q); });
+  web_.handle("/export.csv", [this](const HttpRequest& q) { return apiExport(q, ExportAs::Csv); });
+  web_.handle("/export.json", [this](const HttpRequest& q) { return apiExport(q, ExportAs::Json); });
+  web_.handle("/api/export", [this](const HttpRequest& q) { return apiExport(q, ExportAs::Rows); });
   web_.handle("/pictures/", [this](const HttpRequest& q) {
     std::string folder;
     {
@@ -213,6 +232,7 @@ bool ClassifierApp::start(const Config& cfg, const std::string& source, std::str
   web_.handle("/api/tasks", [this](const HttpRequest&) { return json(tasksJson()); });
   web_.handle("/api/my_markers", [this](const HttpRequest&) { return json(myMarkersJson()); });
   web_.handle("/api/windows", [this](const HttpRequest&) { return json(windowsJson()); });
+  web_.handle("/api/locks", [this](const HttpRequest&) { return json(locksJson()); });
   web_.handle("/api/usage", [this](const HttpRequest&) { return json(usageJson()); });
   web_.handle("/reports/", [this](const HttpRequest& q) {
     std::string folder;
@@ -242,6 +262,12 @@ bool ClassifierApp::start(const Config& cfg, const std::string& source, std::str
 void ClassifierApp::stop() {
   if (!started_) return;
   started_ = false;
+  transcribeRx_ = -1;
+  {
+    std::lock_guard<std::mutex> l(transcribeMu_);
+    if (transcribeStop_.joinable()) transcribeStop_.join();
+    transcriber_.stop(true);
+  }
   if (downloadThread_.joinable()) downloadThread_.join();
   if (diagnosticsThread_.joinable()) diagnosticsThread_.join();
   {
@@ -276,11 +302,15 @@ void ClassifierApp::addReceiverLocked(int rx, const std::string& name, bool cont
     r = std::make_unique<Receiver>();
     r->rx = rx;
     r->pipeline = std::make_unique<Pipeline>(cfg_.pipeline);
+    r->autoRec = std::make_unique<AutoRecorder>(rx, autoShared_, [this] { broadcastAutoRecord(); });
     Receiver* rp = r.get();
     rp->pipeline->setEmissionCallback([this, rp](Pipeline::EmissionEvent k, const Emission& e) { onEmission(*rp, k, e); });
     rp->pipeline->setDecodeCallback([this, rp](const DecodeEvent& d) { onDecode(*rp, d); });
     rp->pipeline->setFeaturesCallback([this, rp](uint64_t id, const EmissionFeatures& f) { onFeatures(*rp, id, f); });
     rp->pipeline->setWaterfallCallback([this, rp](const WaterfallRow& row) { onWaterfall(*rp, row); });
+    rp->pipeline->setFineCallback([this, rp](const std::vector<float>& db, const std::vector<float>& floorDb, double lowHz, double binHz, double utc) {
+      if (web_.clients()) rp->fine.add(db, floorDb, lowHz, binHz, utc);
+    });
     rp->thread = std::thread([this, rp] { run(*rp); });
   }
   r->name = name;
@@ -389,6 +419,8 @@ void ClassifierApp::run(Receiver& r) {
         }
       }
       if (r.writer.isOpen() && b.sampleRate != r.rate && r.rate > 0) stopRecording(r, "rate_changed");
+      // A recording is of one centre frequency: retuned, it ends.
+      if (r.writer.isOpen() && b.centreHz != r.centre && r.centre > 0) stopRecording(r, "retuned");
       recordBlock(r, b);
       if (b.sampleRate != r.rate || b.centreHz != r.centre) {
         {
@@ -405,6 +437,7 @@ void ClassifierApp::run(Receiver& r) {
       }
       r.pipeline->process(b.iq.data(), b.iq.size() / 2, b.utc);
       r.pipeline->poll();
+      r.autoRec->block(*r.pipeline, b.iq.data(), b.iq.size() / 2, b.sampleRate, b.centreHz, b.utc, r.writer.isOpen(), r.name);
       r.busySeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - blockStart).count();
       reportUsage(r);
       l.lock();
@@ -413,6 +446,14 @@ void ClassifierApp::run(Receiver& r) {
       r.busy = true;
       l.unlock();
       r.pipeline->flush();
+      r.autoRec->finishAll(r.pipeline.get());
+      {
+        double iq = 0;
+        const DecoderHost::Usage u = r.pipeline->usage(&iq);
+        std::lock_guard<std::mutex> lr(r.recMu);
+        r.totals = u.seconds;
+        r.totalsIq = iq;
+      }
       l.lock();
       r.busy = false;
       r.flush = false;
@@ -422,6 +463,7 @@ void ClassifierApp::run(Receiver& r) {
   l.unlock();
   stopRecording(r, "stopped");
   r.pipeline->flush();
+  r.autoRec->finishAll(r.pipeline.get());
   r.idle.notify_all();
 }
 
@@ -455,6 +497,60 @@ void ClassifierApp::stopRecording(Receiver& r, const char* why) {
     r.recEnded = ok ? why : "cannot_write";
   }
   web_.broadcastText(recordingJson(r));
+}
+
+std::string ClassifierApp::processingSummary() const {
+  std::string out;
+  std::lock_guard<std::mutex> l(rxMu_);
+  for (const auto& [id, r] : rx_) {
+    std::vector<std::pair<std::string, double>> items;
+    double total = 0, iq = 0;
+    {
+      std::lock_guard<std::mutex> lr(r->recMu);
+      for (const auto& [name, sec] : r->totals)
+        if (sec > 0) {
+          items.emplace_back(name, sec);
+          total += sec;
+        }
+      iq = r->totalsIq;
+    }
+    if (!(iq > 0)) continue;
+    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    out += "receiver " + std::to_string(id + 1) + ": " + num(total, 1) + " s of processing for " + num(iq, 1) +
+           " s of IQ (" + num(100.0 * total / iq, 1) + " %):";
+    for (std::size_t i = 0; i < items.size() && i < 8; ++i)
+      out += std::string(i ? "," : "") + " " + items[i].first + " " + num(items[i].second, 1) + " s";
+    out += "\n";
+  }
+  return out;
+}
+
+void ClassifierApp::setAutoRecord(const AutoRecordRules& rules, const std::string& folder) {
+  {
+    std::lock_guard<std::mutex> l(sideMu_);
+    autoFolder_ = folder;
+  }
+  AutoRecordRules r = rules;
+  if (folder.empty()) r.on = false;
+  autoShared_.configure(r, folder);
+  broadcastAutoRecord();
+}
+
+std::string ClassifierApp::autoRecordJson() const {
+  std::string now;
+  {
+    std::lock_guard<std::mutex> l(rxMu_);
+    for (const auto& [id, r] : rx_) {
+      const std::string list = r->autoRec->runningJson();  // "[...]"
+      if (list.size() > 2) now += (now.empty() ? "" : ",") + list.substr(1, list.size() - 2);
+    }
+  }
+  std::string s = autoShared_.json();  // "{...}"
+  return "{\"type\":\"autorecord\"," + s.substr(1, s.size() - 2) + ",\"now\":[" + now + "]}";
+}
+
+void ClassifierApp::broadcastAutoRecord() {
+  if (started_) web_.broadcastText(autoRecordJson());
 }
 
 std::string ClassifierApp::recordingJson(const Receiver& r) const {
@@ -534,10 +630,63 @@ std::string ClassifierApp::record(int rx, const std::vector<JsonField>& a) {
 
 // ------------------------------------------------------------- usage ----
 
+void ClassifierApp::setInterference(std::shared_ptr<InterferenceModel> model, const std::string& path) {
+  std::lock_guard<std::mutex> l(sideMu_);
+  interference_ = std::move(model);
+  interferencePath_ = path;
+}
+
+void ClassifierApp::setLogRetention(int keepDays, int maxMegabytes) {
+  std::lock_guard<std::mutex> l(sideMu_);
+  logKeepDays_ = std::max(0, keepDays);
+  logMaxMb_ = std::max(0, maxMegabytes);
+  logTrimmed_ = {};  // at the next report
+}
+
 void ClassifierApp::reportUsage(Receiver& r) {
   const auto now = std::chrono::steady_clock::now();
   const double wall = std::chrono::duration<double>(now - r.lastUsageAt).count();
   if (wall < 2.0) return;
+  {
+    // The interference near the receiver, kept every five minutes (and at
+    // the end, by the runner).
+    std::lock_guard<std::mutex> l(sideMu_);
+    if (interference_ && !interferencePath_.empty() && now - interferenceSaved_ > std::chrono::minutes(5)) {
+      interferenceSaved_ = now;
+      interference_->expire(static_cast<double>(std::time(nullptr)));
+      if (!interference_->save(interferencePath_)) std::fprintf(stderr, "interference: cannot write %s\n", interferencePath_.c_str());
+    }
+  }
+  {
+    // The log: its size noted, and kept as the user wants (Store::trim),
+    // once a minute, or every 2 s while it is behind (a few thousand rows a
+    // time, so that writes wait little). (Not under sideMu_ while the store
+    // works.)
+    constexpr int kBudget = 5000;
+    bool due = false;
+    int keep = 0, maxMb = 0;
+    {
+      std::lock_guard<std::mutex> l(sideMu_);
+      if (now - logTrimmed_ > (logBehind_ ? std::chrono::seconds(2) : std::chrono::seconds(60))) {
+        logTrimmed_ = now;
+        due = true;
+        keep = logKeepDays_, maxMb = logMaxMb_;
+      }
+    }
+    if (due) {
+      bool behind = false;
+      {
+        std::lock_guard<std::mutex> l(storeMu_);
+        const double utc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const int deleted = store_.trim(utc, keep, maxMb * 1e6, kBudget);
+        const double used = store_.usedBytes();
+        logUsedMb_ = used / 1e6;
+        behind = deleted >= kBudget || (maxMb > 0 && used > maxMb * 1e6);
+      }
+      std::lock_guard<std::mutex> l(sideMu_);
+      logBehind_ = behind;
+    }
+  }
   double iq = 0;
   const DecoderHost::Usage u = r.pipeline->usage(&iq);
   // Shares of one processor core over the interval, largest first.
@@ -565,7 +714,7 @@ void ClassifierApp::reportUsage(Receiver& r) {
   r.lastBusy = r.busySeconds;
   std::string j = "{\"type\":\"usage\",\"rx\":" + std::to_string(r.rx) + ",\"cpu\":" + num(100.0 * total / wall, 1) +
                   ",\"load\":" + num(iqDelta > 0 ? 100.0 * total / iqDelta : 0, 1) + ",\"busy\":" + num(100.0 * busy / wall, 1) +
-                  ",\"dropped\":" + num(dropped, 1) + ",\"items\":[";
+                  ",\"dropped\":" + num(dropped, 1) + ",\"log_mb\":" + num(logUsedMb_.load(), 1) + ",\"items\":[";
   bool first = true;
   for (const auto& [name, pct] : items) {
     j += std::string(first ? "" : ",") + "{\"name\":" + jsonQuote(name) + ",\"pct\":" + num(pct, 2) + "}";
@@ -576,14 +725,17 @@ void ClassifierApp::reportUsage(Receiver& r) {
   j += "],\"sessions\":[";
   first = true;
   for (const auto& si : u.sessions) {
-    (si.state == "decoding" ? decoding : si.state == "trying" ? trying : measuring) += 1;
-    auto prev = r.lastSessionCpu.find(si.emissionId);
+    // (A lock reading counts as decoding; one waiting, as nothing.)
+    if (si.state != "waiting") (si.state == "decoding" || si.state == "locked" ? decoding : si.state == "trying" ? trying : measuring) += 1;
+    // (A lock's account is its own, by its frequency: it reads one emission after another.)
+    const uint64_t cpuKey = si.lock.empty() ? si.emissionId : (1ull << 63) | static_cast<uint64_t>(std::llround(si.channelHz));
+    auto prev = r.lastSessionCpu.find(cpuKey);
     const double d = si.cpuSeconds - (prev == r.lastSessionCpu.end() ? 0 : prev->second);
-    cpuNow[si.emissionId] = si.cpuSeconds;
+    cpuNow[cpuKey] = si.cpuSeconds;
     j += std::string(first ? "" : ",") + "{\"id\":" + std::to_string(si.emissionId) + ",\"centre\":" + num(si.centreHz, 0) +
          ",\"width\":" + num(si.widthHz, 0) + ",\"snr\":" + num(si.snrDb, 1) + ",\"state\":" + jsonQuote(si.state) +
          ",\"decoder\":" + jsonQuote(si.decoder) + ",\"age\":" + num(si.ageSeconds, 0) + ",\"pct\":" + num(100.0 * std::max(0.0, d) / wall, 2) +
-         "}";
+         (si.lock.empty() ? std::string() : ",\"lock\":" + jsonQuote(si.lock)) + "}";
     first = false;
   }
   j += "],\"counts\":{\"decoding\":" + std::to_string(decoding) + ",\"trying\":" + std::to_string(trying) +
@@ -602,8 +754,12 @@ void ClassifierApp::reportUsage(Receiver& r) {
   {
     std::lock_guard<std::mutex> l(r.recMu);
     r.usageJson = j;
+    r.totals = u.seconds;
+    r.totalsIq = iq;
   }
   web_.broadcastText(j);
+  // The seconds of the automatic recordings running.
+  if (r.autoRec->running() > 0) broadcastAutoRecord();
 }
 
 std::string ClassifierApp::usageJson() const {
@@ -623,6 +779,7 @@ void ClassifierApp::setDecoderPolicy(const DecoderHost::Config& given) {
   std::lock_guard<std::mutex> l(rxMu_);
   DecoderHost::Config p = given;
   p.rules = cfg_.pipeline.decoders.rules;  // the user's windows are the app's
+  p.locks = cfg_.pipeline.decoders.locks;  // ... and the locks
   cfg_.pipeline.decoders.maxSessions = p.maxSessions;
   cfg_.pipeline.decoders.measureUnknown = p.measureUnknown;
   cfg_.pipeline.decoders.giveUpSeconds = p.giveUpSeconds;
@@ -638,6 +795,7 @@ void ClassifierApp::setDecoderPolicy(const DecoderHost::Config& given) {
 
 const char* myMarkersFile() { return "my_markers.json"; }
 const char* const kWindowsFile = "decode_windows.json";
+const char* const kLocksFile = "locks.json";
 
 namespace {
 
@@ -673,6 +831,7 @@ struct MyMarker {
   std::string id, label, note, demod, added;
   std::string decoder;  // "decode only with" ("" = as the program decides)
   double hz = 0;
+  double cwWpm = 0;     // the Morse speed its station was read at (0: none yet)
 };
 
 // The user's windows on the waterfall (decode_windows.json in the frequency
@@ -710,6 +869,46 @@ std::string windowsDoc(const std::vector<DecodeWindow>& ws, bool pretty) {
   return s + (pretty ? "\n]" : "]");
 }
 
+// The user's locks (locks.json in the frequency folder, beside the markers):
+// a decoder kept on a frequency for good (DecodeLock).
+struct MyLock {
+  std::string id, decoder, label, added;
+  double hz = 0, widthHz = 0;  // widthHz 0: the decoder's usual (DecoderHost::lockWidth)
+  double cwWpm = 0;            // the Morse speed its station was read at (0: none yet)
+};
+
+std::vector<MyLock> readLocks(const std::string& path) {
+  std::vector<MyLock> out;
+  std::vector<JsonField> doc, list;
+  if (!parseJsonObject(readFile(path), doc, nullptr) || !parseJsonArray(jsonField(doc, "locks"), list, nullptr)) return out;
+  for (const auto& e : list) {
+    std::vector<JsonField> f;
+    if (!parseJsonObject(e.value, f, nullptr)) continue;
+    MyLock k;
+    k.id = jsonField(f, "id");
+    k.hz = std::atof(jsonField(f, "hz").c_str());
+    k.widthHz = std::atof(jsonField(f, "width_hz").c_str());
+    k.decoder = jsonField(f, "decoder");
+    k.label = jsonField(f, "label");
+    k.added = jsonField(f, "added");
+    k.cwWpm = std::atof(jsonField(f, "cw_wpm").c_str());
+    if (!k.id.empty() && k.hz > 0 && DecoderHost::lockable(k.decoder)) out.push_back(k);
+  }
+  return out;
+}
+
+std::string lockJson(const MyLock& k) {
+  return "{\"id\":" + jsonQuote(k.id) + ",\"hz\":" + num(k.hz, 0) + ",\"width_hz\":" + num(k.widthHz, 0) +
+         ",\"decoder\":" + jsonQuote(k.decoder) + ",\"label\":" + jsonQuote(k.label) + ",\"added\":" + jsonQuote(k.added) +
+         ",\"cw_wpm\":" + num(k.cwWpm, 1) + "}";
+}
+
+std::string locksDoc(const std::vector<MyLock>& ks) {
+  std::string s = "{\"locks\":[";
+  for (std::size_t i = 0; i < ks.size(); ++i) s += std::string(i ? "," : "") + "\n" + lockJson(ks[i]);
+  return s + "\n]}\n";
+}
+
 std::vector<MyMarker> readMarkers(const std::string& path) {
   std::vector<MyMarker> out;
   std::vector<JsonField> doc, list;
@@ -725,6 +924,7 @@ std::vector<MyMarker> readMarkers(const std::string& path) {
     m.demod = jsonField(f, "demod");
     m.added = jsonField(f, "added");
     m.decoder = jsonField(f, "decoder");
+    m.cwWpm = std::atof(jsonField(f, "cw_wpm").c_str());
     if (!m.decoder.empty() && !DecoderHost::choosable(m.decoder)) m.decoder.clear();
     if (!m.id.empty() && m.hz > 0) out.push_back(m);
   }
@@ -737,7 +937,7 @@ std::string markersDoc(const std::vector<MyMarker>& ms) {
     const MyMarker& m = ms[i];
     s += std::string(i ? ",\n" : "") + "{\"id\":" + jsonQuote(m.id) + ",\"hz\":" + num(m.hz, 0) + ",\"label\":" + jsonQuote(m.label) +
          ",\"note\":" + jsonQuote(m.note) + ",\"demod\":" + jsonQuote(m.demod) + ",\"added\":" + jsonQuote(m.added) +
-         ",\"decoder\":" + jsonQuote(m.decoder) + "}";
+         ",\"decoder\":" + jsonQuote(m.decoder) + (m.cwWpm > 0 ? ",\"cw_wpm\":" + num(m.cwWpm, 1) : std::string()) + "}";
   }
   return s + "\n]}\n";
 }
@@ -749,9 +949,31 @@ void addMyMarkers(const std::string& path, FrequencyList& list) {
     list.addEntry(m.hz, m.note.empty() ? m.label : m.label + " - " + m.note, "my markers", m.demod);
 }
 
-std::vector<ClassifierApp::Download> ClassifierApp::defaultDownloads(double unixTime) {
-  // EiBi's seasons: A from the last Sunday of March, B from the last Sunday
-  // of October (B26: winter 2026/27). Roughly: April to October is A.
+namespace {
+
+// The day of the month of the last Sunday of a month (1-12) of a year.
+int lastSunday(int year, int month) {
+  static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int n = days[month - 1];
+  if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) n = 29;
+  // Day of the week of the month's last day (Sakamoto's method; 0 = Sunday).
+  static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+  const int y = month < 3 ? year - 1 : year;
+  const int dow = (y + y / 4 - y / 100 + y / 400 + t[month - 1] + n) % 7;
+  return n - dow;
+}
+
+// Seasons as a number to compare: year * 2, + 1 for B.
+int seasonIndex(const std::string& s) {
+  if (s.size() != 3 || (s[0] != 'A' && s[0] != 'B') || !std::isdigit(static_cast<unsigned char>(s[1])) ||
+      !std::isdigit(static_cast<unsigned char>(s[2])))
+    return -1;
+  return (s[1] - '0') * 20 + (s[2] - '0') * 2 + (s[0] == 'B' ? 1 : 0);
+}
+
+}  // namespace
+
+std::string ClassifierApp::eibiSeasonAt(double unixTime) {
   const std::time_t t = static_cast<std::time_t>(unixTime);
   std::tm tm{};
 #ifdef _WIN32
@@ -759,9 +981,37 @@ std::vector<ClassifierApp::Download> ClassifierApp::defaultDownloads(double unix
 #else
   gmtime_r(&t, &tm);
 #endif
-  const int year = tm.tm_year + 1900, month = tm.tm_mon + 1;
-  char season = month >= 4 && month <= 10 ? 'a' : 'b';
-  int yy = (month <= 3 ? year - 1 : year) % 100;
+  const int year = tm.tm_year + 1900, month = tm.tm_mon + 1, day = tm.tm_mday;
+  const bool afterMarch = month > 3 || (month == 3 && day >= lastSunday(year, 3));
+  const bool afterOctober = month > 10 || (month == 10 && day >= lastSunday(year, 10));
+  char out[8];
+  if (afterOctober) std::snprintf(out, sizeof out, "B%02d", year % 100);
+  else if (afterMarch) std::snprintf(out, sizeof out, "A%02d", year % 100);
+  else std::snprintf(out, sizeof out, "B%02d", (year + 99) % 100);
+  return out;
+}
+
+std::string ClassifierApp::eibiSeasonOf(const std::string& name) {
+  std::string l;
+  for (char c : name) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (const char* key : {"sked-", "eibi "}) {
+    const auto p = l.find(key);
+    if (p == std::string::npos) continue;
+    const std::string s = l.substr(p + std::strlen(key), 3);
+    if (s.size() == 3 && (s[0] == 'a' || s[0] == 'b') && std::isdigit(static_cast<unsigned char>(s[1])) &&
+        std::isdigit(static_cast<unsigned char>(s[2])))
+      return std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(s[0])))) + s.substr(1);
+  }
+  return "";
+}
+
+std::vector<ClassifierApp::Download> ClassifierApp::defaultDownloads(double unixTime) {
+  // EiBi's seasons: A from the last Sunday of March, B from the last Sunday
+  // of October (B26: winter 2026/27). The current one, else the one before
+  // (a new season's file may not be there on its first days).
+  const std::string s = eibiSeasonAt(unixTime);
+  const char season = static_cast<char>(std::tolower(static_cast<unsigned char>(s[0])));
+  const int yy = std::atoi(s.c_str() + 1);
   char cur[32], prev[32];
   std::snprintf(cur, sizeof cur, "sked-%c%02d.csv", season, yy);
   if (season == 'a') std::snprintf(prev, sizeof prev, "sked-b%02d.csv", (yy + 99) % 100);
@@ -848,7 +1098,7 @@ std::string ClassifierApp::myMarkersJson() const {
   for (const auto& m : readMarkers(pathIn(folder, myMarkersFile()))) {
     s += std::string(first ? "" : ",") + "{\"id\":" + jsonQuote(m.id) + ",\"hz\":" + num(m.hz, 0) + ",\"label\":" + jsonQuote(m.label) +
          ",\"note\":" + jsonQuote(m.note) + ",\"demod\":" + jsonQuote(m.demod) + ",\"added\":" + jsonQuote(m.added) +
-         ",\"decoder\":" + jsonQuote(m.decoder) + "}";
+         ",\"decoder\":" + jsonQuote(m.decoder) + ",\"cw_wpm\":" + num(m.cwWpm, 1) + "}";
     first = false;
   }
   return s + "]}";
@@ -862,26 +1112,130 @@ void ClassifierApp::reloadRules() {
     folder = frequenciesFolder_;
   }
   auto rules = std::make_shared<std::vector<DecodeRule>>();
+  auto locks = std::make_shared<std::vector<DecodeLock>>();
   if (!folder.empty()) {
     for (const auto& w : readWindows(pathIn(folder, kWindowsFile))) rules->push_back({w.lo, w.hi, w.decoder});
     // A marker's: its frequency +- 1.5 kHz (it may be the signal's centre or
     // its dial frequency).
     for (const auto& m : readMarkers(pathIn(folder, myMarkersFile())))
-      if (!m.decoder.empty()) rules->push_back({m.hz - 1500.0, m.hz + 1500.0, m.decoder});
+      if (m.decoder == "Voice USB") rules->push_back({m.hz, m.hz + 3000.0, m.decoder, m.id});  // (a voice's: its dial)
+      else if (m.decoder == "Voice LSB") rules->push_back({m.hz - 3000.0, m.hz, m.decoder, m.id});
+      else if (m.decoder == "Voice AM") rules->push_back({m.hz - 4500.0, m.hz + 4500.0, m.decoder, m.id});
+      else if (!m.decoder.empty()) rules->push_back({m.hz - 1500.0, m.hz + 1500.0, m.decoder, m.id, m.cwWpm});
+    for (const auto& k : readLocks(pathIn(folder, kLocksFile))) locks->push_back({k.id, k.hz, k.widthHz, k.decoder});
   }
   std::lock_guard<std::mutex> l(rxMu_);
   const auto& old = cfg_.pipeline.decoders.rules;
   bool same = old && old->size() == rules->size();
   for (std::size_t i = 0; same && i < rules->size(); ++i)
-    same = (*old)[i].loHz == (*rules)[i].loHz && (*old)[i].hiHz == (*rules)[i].hiHz && (*old)[i].decoder == (*rules)[i].decoder;
-  if (same || (!old && rules->empty())) return;
-  cfg_.pipeline.decoders.rules = rules;
+    same = (*old)[i].loHz == (*rules)[i].loHz && (*old)[i].hiHz == (*rules)[i].hiHz && (*old)[i].decoder == (*rules)[i].decoder &&
+           (*old)[i].marker == (*rules)[i].marker;
+  same = same || (!old && rules->empty());
+  // (A lock's speed written to the file is no change: its decoder has it.)
+  const auto& oldLocks = cfg_.pipeline.decoders.locks;
+  bool sameLocks = oldLocks && oldLocks->size() == locks->size();
+  for (std::size_t i = 0; sameLocks && i < locks->size(); ++i)
+    sameLocks = (*oldLocks)[i].id == (*locks)[i].id && (*oldLocks)[i].hz == (*locks)[i].hz &&
+                (*oldLocks)[i].widthHz == (*locks)[i].widthHz && (*oldLocks)[i].decoder == (*locks)[i].decoder;
+  sameLocks = sameLocks || (!oldLocks && locks->empty());
+  if (same && sameLocks) return;
+  if (!same) cfg_.pipeline.decoders.rules = rules;
+  if (!sameLocks) cfg_.pipeline.decoders.locks = locks;
   for (auto& [id, r] : rx_) {
     std::lock_guard<std::mutex> lk(r->m);
     auto p = r->newPolicy ? std::make_unique<DecoderHost::Config>(*r->newPolicy) : std::make_unique<DecoderHost::Config>(cfg_.pipeline.decoders);
-    p->rules = rules;
+    p->rules = cfg_.pipeline.decoders.rules;
+    p->locks = cfg_.pipeline.decoders.locks;
     r->newPolicy = std::move(p);
   }
+}
+
+std::string ClassifierApp::locksJson() const {
+  std::string folder;
+  {
+    std::lock_guard<std::mutex> l(sideMu_);
+    folder = frequenciesFolder_;
+  }
+  std::string s = "{\"locks\":[";
+  bool first = true;
+  if (!folder.empty())
+    for (const auto& k : readLocks(pathIn(folder, kLocksFile))) {
+      s += std::string(first ? "" : ",") + lockJson(k);
+      first = false;
+    }
+  s += "],\"decoders\":[";
+  first = true;
+  for (const auto& d : DecoderHost::lockDecoders()) {
+    s += std::string(first ? "" : ",") + "{\"name\":" + jsonQuote(d) + ",\"width\":" + num(DecoderHost::lockWidth(d), 0) + "}";
+    first = false;
+  }
+  return s + "],\"can_save\":" + (folder.empty() ? "false" : "true") + "}";
+}
+
+std::string ClassifierApp::saveLock(const std::vector<JsonField>& a) {
+  std::string folder;
+  {
+    std::lock_guard<std::mutex> l(sideMu_);
+    folder = frequenciesFolder_;
+  }
+  if (folder.empty()) return "not_available";
+  const double hz = std::atof(jsonField(a, "hz").c_str()), width = std::atof(jsonField(a, "width_hz").c_str());
+  const std::string decoder = jsonField(a, "decoder"), id = jsonField(a, "id"), label = jsonField(a, "label");
+  if (!DecoderHost::lockable(decoder)) return "unknown_decoder";
+  if (!(hz >= 3e3 && hz <= 3e9)) return "bad_frequency";
+  if (!(width == 0 || (width >= 20 && width <= 3000))) return "bad_width";
+  if (label.size() > 80) return "too_long";
+  {
+    std::lock_guard<std::mutex> l(markersMu_);
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(folder), ec);
+    const std::string path = pathIn(folder, kLocksFile);
+    auto ks = readLocks(path);
+    MyLock* k = nullptr;
+    for (auto& x : ks)
+      if (!id.empty() && x.id == id) k = &x;
+    if (!id.empty() && !k) return "no_such_lock";
+    if (!k) {
+      ks.push_back({});
+      k = &ks.back();
+      k->id = "l" + std::to_string(static_cast<long long>(unixNowSeconds() * 1000));
+      for (const auto& x : ks)
+        if (&x != k && x.id == k->id) k->id += "x";
+      k->added = isoUtc(unixNowSeconds()).substr(0, 19) + "Z";
+    }
+    // Another decoder, or another station: the speed learnt was not its.
+    const double band = width > 0 ? width : DecoderHost::lockWidth(decoder);
+    if (k->decoder != decoder || std::fabs(k->hz - hz) > 0.5 * band) k->cwWpm = 0;
+    k->hz = std::round(hz);
+    k->widthHz = std::round(width);
+    k->decoder = decoder;
+    k->label = label;
+    if (!writeFile(path, locksDoc(ks))) return "cannot_write";
+  }
+  reloadRules();
+  web_.broadcastText("{\"type\":\"locks\"}");
+  return "";
+}
+
+std::string ClassifierApp::deleteLock(const std::string& id) {
+  std::string folder;
+  {
+    std::lock_guard<std::mutex> l(sideMu_);
+    folder = frequenciesFolder_;
+  }
+  if (folder.empty()) return "not_available";
+  {
+    std::lock_guard<std::mutex> l(markersMu_);
+    const std::string path = pathIn(folder, kLocksFile);
+    auto ks = readLocks(path);
+    const std::size_t before = ks.size();
+    ks.erase(std::remove_if(ks.begin(), ks.end(), [&](const MyLock& k) { return k.id == id; }), ks.end());
+    if (ks.size() == before) return "no_such_lock";
+    if (!writeFile(path, locksDoc(ks))) return "cannot_write";
+  }
+  reloadRules();
+  web_.broadcastText("{\"type\":\"locks\"}");
+  return "";
 }
 
 std::string ClassifierApp::windowsJson() const {
@@ -1180,12 +1534,23 @@ std::string ClassifierApp::databasesJson() const {
   std::string out = "{\"type\":\"databases\",\"folder\":" + jsonQuote(folder) + ",\"categories\":[" + cats + "],\"can_reload\":" +
                     (canReload ? "true" : "false") + ",\"can_open\":" + (canOpen ? "true" : "false") + ",\"databases\":[";
   bool first = true;
+  std::string loaded;  // the newest EiBi season among the lists
   if (list)
     for (const auto& [name, count] : list->sources()) {
       out += std::string(first ? "" : ",") + "{\"name\":" + jsonQuote(name) + ",\"entries\":" + std::to_string(count) + "}";
       first = false;
+      const std::string s = eibiSeasonOf(name);
+      if (seasonIndex(s) > seasonIndex(loaded)) loaded = s;
     }
-  return out + "]}";
+  out += "]";
+  // An EiBi schedule of an earlier season than now: its broadcasts have
+  // moved (the UI says so and offers the download).
+  if (!loaded.empty()) {
+    const std::string now = eibiSeasonAt(unixNowSeconds());
+    out += ",\"eibi_loaded\":" + jsonQuote(loaded) + ",\"eibi_current\":" + jsonQuote(now) +
+           ",\"eibi_old\":" + (seasonIndex(loaded) < seasonIndex(now) ? "true" : "false");
+  }
+  return out + "}";
 }
 
 // The tasks as catalogue/recording_tasks.json defines them, each with the
@@ -1249,6 +1614,7 @@ std::string ClassifierApp::tasksJson() const {
 
 void ClassifierApp::onEmission(Receiver& r, Pipeline::EmissionEvent k, const Emission& e) {
   const std::string label = r.pipeline->label(e.id);
+  r.autoRec->emission(*r.pipeline, k, e, label);
   const char* ev = k == Pipeline::EmissionEvent::Started ? "start" : k == Pipeline::EmissionEvent::Updated ? "update" : "end";
   {
     std::lock_guard<std::mutex> l(storeMu_);
@@ -1271,6 +1637,7 @@ void ClassifierApp::onEmission(Receiver& r, Pipeline::EmissionEvent k, const Emi
 }
 
 void ClassifierApp::onFeatures(Receiver& r, uint64_t id, const EmissionFeatures& f) {
+  r.autoRec->features(id, f);
   const std::string json = f.json();
   {
     std::lock_guard<std::mutex> l(storeMu_);
@@ -1284,6 +1651,7 @@ void ClassifierApp::onFeatures(Receiver& r, uint64_t id, const EmissionFeatures&
 }
 
 void ClassifierApp::onDecode(Receiver& r, const DecodeEvent& event) {
+  r.autoRec->decoded(event.emissionId, event.decoder, event.freqHz);
   DecodeEvent d = event;
   if (d.image) {
     // The picture as a file; the text names it ("[picture NAME]"), which
@@ -1328,12 +1696,13 @@ void ClassifierApp::onWaterfall(Receiver& r, const WaterfallRow& row) {
 
 std::string ClassifierApp::statusJson() const {
   std::string s = "{\"type\":\"status\",\"version\":" + jsonQuote(HFC_VERSION) + ",\"source\":" + jsonQuote(source_) +
-                  ",\"dropped\":" + std::to_string(dropped_.load());
+                  ",\"dropped\":" + std::to_string(dropped_.load()) + ",\"session\":" + std::to_string(session_.load());
   {
     std::lock_guard<std::mutex> l(sideMu_);
     s += ",\"mode\":" + jsonQuote(mode_) + ",\"source_state\":" + jsonQuote(sourceState_) +
          ",\"source_detail\":" + jsonQuote(sourceDetail_) + ",\"system_language\":" + jsonQuote(systemLanguage_) +
-         ",\"log\":" + jsonQuote(cfg_.dbPath) + ",\"diagnostics\":" + (diagnostics_ ? "true" : "false");
+         ",\"log\":" + jsonQuote(cfg_.dbPath) + ",\"log_mb\":" + num(logUsedMb_.load(), 1) +
+         ",\"diagnostics\":" + (diagnostics_ ? "true" : "false");
     if (settingsProvider_) s += ",\"settings\":" + settingsProvider_();
   }
   s += ",\"receivers\":[";
@@ -1378,6 +1747,8 @@ void ClassifierApp::setSettingsHandlers(SettingsProvider provider, SettingsHandl
 
 void ClassifierApp::onWsOpen(int client) {
   web_.sendText(client, statusJson());
+  web_.sendText(client, transcriptionJson());
+  web_.sendText(client, autoRecordJson());
   {
     std::vector<std::string> rec;
     {
@@ -1386,15 +1757,24 @@ void ClassifierApp::onWsOpen(int client) {
     }
     for (const auto& m : rec) web_.sendText(client, m);
   }
-  // This run's emissions that have ended (the latest 300), so that the
-  // table matches the decodes sent below.
+  // This run's emissions that have ended: the latest 1000, and every one
+  // with decoded text (up to 3000), so that a browser that connects again
+  // (a tab woken from sleep, the PC from standby) has the text it showed
+  // before, each with its row.
   std::vector<StoredEmission> ended;
   {
     std::lock_guard<std::mutex> l(storeMu_);
     Query q;
     q.session = store_.session();
-    q.limit = 300;
+    q.limit = 1000;
     ended = store_.emissions(q);
+    q.limit = 3000;
+    q.decodedOnly = true;
+    std::set<std::pair<int, uint64_t>> have;
+    for (const auto& e : ended) have.insert({e.rx, e.id});
+    for (auto& e : store_.emissions(q))
+      if (have.insert({e.rx, e.id}).second) ended.push_back(std::move(e));
+    std::sort(ended.begin(), ended.end(), [](const StoredEmission& a, const StoredEmission& b) { return a.startUtc > b.startUtc; });
   }
   for (auto it = ended.rbegin(); it != ended.rend(); ++it) {
     if (!it->ended) continue;  // those on the air come with the snapshot below
@@ -1426,7 +1806,7 @@ void ClassifierApp::onWsOpen(int client) {
     std::lock_guard<std::mutex> l(storeMu_);
     Query q;
     q.session = store_.session();
-    q.limit = 200;
+    q.limit = 5000;
     recent = store_.decodes(q);
   }
   for (auto it = recent.rbegin(); it != recent.rend(); ++it) {
@@ -1515,6 +1895,12 @@ void ClassifierApp::onWsMessage(int client, const std::string& text) {
     result = saveMarker(f);
   } else if (cmd == "marker_delete") {
     result = deleteMarker(jsonField(f, "id"));
+  } else if (cmd == "lock_save") {
+    result = saveLock(f);
+  } else if (cmd == "lock_delete") {
+    result = deleteLock(jsonField(f, "id"));
+  } else if (cmd == "log_save") {
+    result = saveLogEntry(f);
   } else if (cmd == "window_save") {
     result = saveWindow(f);
   } else if (cmd == "window_delete") {
@@ -1526,7 +1912,10 @@ void ClassifierApp::onWsMessage(int client, const std::string& text) {
       std::lock_guard<std::mutex> l(sideMu_);
       open = openFolder_;
       const std::string which = jsonField(f, "which");
-      folder = which == "recordings" ? recordingsFolder_ : which == "reports" ? reportsFolder_ : frequenciesFolder_;
+      folder = which == "recordings" ? recordingsFolder_
+               : which == "auto"     ? autoFolder_
+               : which == "reports"  ? reportsFolder_
+                                     : frequenciesFolder_;
     }
     if (!open || folder.empty()) result = "not_available";
     else {
@@ -1534,6 +1923,10 @@ void ClassifierApp::onWsMessage(int client, const std::string& text) {
       std::filesystem::create_directories(std::filesystem::u8path(folder), ec);
       open(folder);
     }
+  } else if (cmd == "transcribe") {
+    const std::string on = jsonField(f, "on");
+    if (!controllable) result = "not_controllable";
+    else result = transcribe(rx, on == "1" || on == "true");
   } else if (cmd != "listen" && cmd != "tune") {
     result = "unknown_command";
   } else {
@@ -1543,6 +1936,135 @@ void ClassifierApp::onWsMessage(int client, const std::string& text) {
   }
   web_.sendText(client, std::string("{\"type\":\"result\",\"cmd\":") + jsonQuote(cmd) +
                             ",\"ok\":" + (result.empty() ? "true" : "false") + ",\"message\":" + jsonQuote(result) + "}");
+}
+
+void ClassifierApp::setTranscription(const Transcription& t) {
+  {
+    std::lock_guard<std::mutex> l(transcribeInfoMu_);
+    transcription_ = t;
+  }
+  if (started_) web_.broadcastText(transcriptionJson());
+}
+
+void ClassifierApp::setTuning(TuningFn fn) {
+  std::lock_guard<std::mutex> l(transcribeInfoMu_);
+  tuning_ = std::move(fn);
+}
+
+std::string ClassifierApp::transcriptionJson() const {
+  Transcription t;
+  std::string error;
+  {
+    std::lock_guard<std::mutex> l(transcribeInfoMu_);
+    t = transcription_;
+    error = transcribeError_;
+  }
+  std::string model;
+  for (const auto& folder : t.modelFolders)
+    if (model.empty()) model = Transcriber::findModel(folder);
+  const Transcriber::Status st = transcriber_.status();
+  const int rx = transcribeRx_.load();
+  return std::string("{\"type\":\"transcription\",\"available\":") + (Transcriber::available() ? "true" : "false") +
+         ",\"model\":" + jsonQuote(model.empty() ? "" : std::filesystem::u8path(model).filename().u8string()) +
+         ",\"rx\":" + std::to_string(rx) + ",\"state\":" + jsonQuote(st.state) +
+         ",\"queued\":" + std::to_string(st.queued) + ",\"dropped\":" + num(st.droppedSeconds, 1) +
+         ",\"language\":" + jsonQuote(st.state == "off" ? t.language : st.language) +
+         ",\"language_fixed\":" + (st.languageFixed ? "true" : "false") +
+         ",\"threads\":" + std::to_string(t.threads > 0 ? t.threads : Transcriber::defaultThreads()) +
+         ",\"error\":" + jsonQuote(error) + "}";
+}
+
+std::string ClassifierApp::transcribe(int rx, bool on) {
+  std::lock_guard<std::mutex> l(transcribeMu_);
+  auto audio = [this](int r, bool v) {
+    std::lock_guard<std::mutex> lc(controlMu_);
+    if (!control_) return std::string("not_controllable");
+    JsonField f;
+    f.key = "on";
+    f.value = v ? "1" : "0";
+    f.isString = true;
+    return control_(r, "audio", {f});
+  };
+  auto report = [this](const std::string& error) {
+    {
+      std::lock_guard<std::mutex> li(transcribeInfoMu_);
+      transcribeError_ = error;
+    }
+    web_.broadcastText(transcriptionJson());
+    return error;
+  };
+  const int cur = transcribeRx_.load();
+  if (!on) {
+    if (cur < 0) return report("");
+    transcribeRx_ = -1;
+    audio(cur, false);
+    // The last stretch is still transcribed, without holding up the UI.
+    if (transcribeStop_.joinable()) transcribeStop_.join();
+    transcribeStop_ = std::thread([this] { transcriber_.stop(false); });
+    return report("");
+  }
+  if (cur >= 0) {
+    transcribeRx_ = -1;
+    audio(cur, false);
+  }
+  if (transcribeStop_.joinable()) transcribeStop_.join();
+  Transcription t;
+  {
+    std::lock_guard<std::mutex> li(transcribeInfoMu_);
+    t = transcription_;
+  }
+  TranscriberConfig cfg;
+  for (const auto& folder : t.modelFolders)
+    if (cfg.modelPath.empty()) cfg.modelPath = Transcriber::findModel(folder);
+  cfg.language = t.language;
+  cfg.threads = t.threads;
+  cfg.speechFilter = t.speechFilter;
+  cfg.clean = t.clean;
+  std::string error;
+  if (!transcriber_.start(
+          cfg, [this, rx](const TranscriptLine& line) { onTranscript(rx, line); },
+          [this](const std::string&) { web_.broadcastText(transcriptionJson()); }, &error))
+    return report(error);
+  const std::string refused = audio(rx, true);
+  if (!refused.empty()) {
+    transcriber_.stop(true);
+    return report(refused);
+  }
+  transcribeRx_ = rx;
+  return report("");
+}
+
+void ClassifierApp::feedAudio(int rx, const int16_t* lr, std::size_t frames, double utc) {
+  if (transcribeRx_.load() != rx || frames == 0) return;
+  thread_local std::vector<float> mono;
+  mono.resize(frames);
+  for (std::size_t i = 0; i < frames; ++i)
+    mono[i] = (static_cast<float>(lr[2 * i]) + static_cast<float>(lr[2 * i + 1])) * (0.5f / 32768.0f);
+  transcriber_.addAudio(mono.data(), frames, 48000, utc);
+}
+
+void ClassifierApp::onTranscript(int rx, const TranscriptLine& line) {
+  TuningFn tuning;
+  {
+    std::lock_guard<std::mutex> l(transcribeInfoMu_);
+    tuning = tuning_;
+  }
+  double vfo = 0;
+  std::string mode;
+  if (tuning) tuning(rx, vfo, mode);
+  DecodeEvent d;
+  d.utc = line.utc;
+  d.decoder = "Transcript";
+  d.freqHz = vfo;
+  d.quality = line.quality;
+  std::string tag = line.language;
+  if (!mode.empty()) tag += (tag.empty() ? "" : ", ") + mode;
+  d.text = (tag.empty() ? "" : "[" + tag + "] ") + line.text;
+  {
+    std::lock_guard<std::mutex> l(storeMu_);
+    store_.putDecode(rx, d);
+  }
+  web_.broadcastText(decodeJson(rx, d));
 }
 
 HttpResponse ClassifierApp::apiEmissions(const HttpRequest& r) {
@@ -1590,15 +2112,263 @@ HttpResponse ClassifierApp::apiDecodes(const HttpRequest& r) {
   return json(s + "]");
 }
 
-HttpResponse ClassifierApp::apiExport(const HttpRequest& r, bool csv) {
-  HttpResponse out;
+HttpResponse ClassifierApp::apiMarkerHistory(const HttpRequest& r) {
+  const double hz = param(r, "hz", 0), width = std::clamp(param(r, "width", 150), 10.0, 5000.0);
+  const int limit = static_cast<int>(std::clamp(param(r, "limit", 3000), 1.0, 20000.0));
+  std::vector<StoredEmission> es;
+  std::vector<StoredDecode> ds;
   {
     std::lock_guard<std::mutex> l(storeMu_);
-    out.body = csv ? store_.exportCsv(queryOf(r)) : store_.exportJson(queryOf(r));
+    Query q;
+    q.minHz = hz - width;
+    q.maxHz = hz + width;
+    q.limit = limit;
+    es = store_.emissions(q);
+    for (const auto& e : es) {
+      if (e.label.empty() || static_cast<int>(ds.size()) >= limit) continue;
+      for (auto& d : store_.decodesOf(e.session, e.rx, e.id)) ds.push_back(std::move(d));
+    }
   }
-  out.contentType = csv ? "text/csv; charset=utf-8" : "application/json";
-  out.extraHeaders = std::string("Content-Disposition: attachment; filename=\"hf_classifier.") + (csv ? "csv" : "json") +
-                     "\"\r\n";
+  std::sort(ds.begin(), ds.end(), [](const StoredDecode& a, const StoredDecode& b) { return a.utc > b.utc; });
+  std::string s = "{\"hz\":" + num(hz, 0) + ",\"width\":" + num(width, 0) + ",\"session\":" + std::to_string(session_.load()) +
+                  ",\"emissions\":[";
+  for (std::size_t i = 0; i < es.size(); ++i) {
+    const auto& e = es[i];
+    s += std::string(i ? ",\n" : "") + "{\"session\":" + std::to_string(e.session) + ",\"id\":" + std::to_string(e.id) +
+         ",\"rx\":" + std::to_string(e.rx) + ",\"start\":" + num(e.startUtc, 1) + ",\"end\":" + num(e.endUtc, 1) +
+         ",\"centre\":" + num(e.centreHz, 1) + ",\"lo\":" + num(e.loHz, 1) + ",\"hi\":" + num(e.hiHz, 1) +
+         ",\"snr\":" + num(e.meanSnrDb, 1) + ",\"label\":" + jsonQuote(e.label) + "}";
+  }
+  s += "],\"decodes\":[";
+  for (std::size_t i = 0; i < ds.size(); ++i) {
+    const auto& d = ds[i];
+    s += std::string(i ? ",\n" : "") + "{\"session\":" + std::to_string(d.session) + ",\"id\":" + std::to_string(d.emissionId) +
+         ",\"rx\":" + std::to_string(d.rx) + ",\"utc\":" + num(d.utc, 1) + ",\"decoder\":" + jsonQuote(d.decoder) +
+         ",\"freq\":" + num(d.freqHz, 1) + ",\"text\":" + jsonQuote(d.text) + "}";
+  }
+  return json(s + "]}");
+}
+
+HttpResponse ClassifierApp::apiZoom(const HttpRequest& q) {
+  HttpResponse r;
+  r.contentType = "application/octet-stream";
+  std::lock_guard<std::mutex> l(rxMu_);
+  auto it = rx_.find(static_cast<int>(param(q, "rx", 0)));
+  if (it == rx_.end()) return HttpResponse::notFound();
+  r.body = it->second->fine.rows(param(q, "lo", 0), param(q, "hi", 0), param(q, "since", 0));
+  return r;
+}
+
+HttpResponse ClassifierApp::apiRadioLog(const HttpRequest& r) {
+  // Entries begin with their first emission: from a few hours earlier, so
+  // that a net on the air at `from` is the same entry whatever is asked for.
+  // (`lead`: less for the window's table, asked for every few seconds.)
+  const double kLead = std::clamp(param(r, "lead", 6 * 3600.0), 0.0, 24 * 3600.0);
+  const double from = param(r, "from", 0), to = param(r, "to", 1e300);
+  std::vector<StoredEmission> es;
+  std::vector<StoredDecode> ds;
+  std::vector<LogEdit> edits;
+  Query q;
+  q.fromUtc = from - kLead;
+  q.toUtc = to;
+  q.minHz = param(r, "min_khz", 0) * 1000.0;
+  q.maxHz = param(r, "max_khz", 1e9) * 1000.0;
+  q.limit = static_cast<int>(std::clamp(param(r, "limit", 20000), 1.0, 20000.0));
+  q.forLog = true;
+  {
+    std::lock_guard<std::mutex> l(storeMu_);
+    es = store_.emissions(q);
+    Query said = q;  // what the operator listened to: of no emission
+    said.label = "Transcript";
+    for (auto& d : store_.decodes(said)) ds.push_back(std::move(d));
+    edits = store_.logEdits(from - kLead, to);
+  }
+  // (Their text some at a time: the receivers write to the log meanwhile.)
+  for (std::size_t i = 0; i < es.size();) {
+    std::lock_guard<std::mutex> l(storeMu_);
+    for (int n = 0; n < 200 && i < es.size(); ++i)
+      if (!es[i].label.empty()) {
+        ++n;
+        for (auto& d : store_.decodesOf(es[i].session, es[i].rx, es[i].id)) ds.push_back(std::move(d));
+      }
+  }
+  std::string s = "{\"entries\":[";
+  bool first = true;
+  auto add = [&](const std::string& entry, const LogEdit* edit) {
+    s += std::string(first ? "" : ",\n") + "{\"auto\":" + entry + (edit ? ",\"edit\":" + edit->edit : std::string()) + "}";
+    first = false;
+  };
+  std::vector<bool> used(edits.size(), false);
+  for (const auto& e : trafficLog(es, ds)) {
+    const LogEdit* edit = nullptr;
+    for (std::size_t i = 0; i < edits.size(); ++i) {
+      const LogEdit& x = edits[i];
+      if (x.session != e.session || x.rx != e.rx || std::find(e.ids.begin(), e.ids.end(), x.emission) == e.ids.end()) continue;
+      used[i] = true;
+      if (!edit) edit = &x;
+    }
+    if (e.endUtc >= from) add(r.query.count("ids") ? trafficEntryJson(e, e.ids.size()) : trafficEntryJson(e), edit);
+  }
+  // Entries the user changed whose emissions are no longer in the log.
+  for (std::size_t i = 0; i < edits.size(); ++i) {
+    if (used[i] || edits[i].utc < from) continue;
+    std::vector<JsonField> f;
+    if (!parseJsonObject(edits[i].entry, f, nullptr)) continue;
+    const double hz = std::atof(jsonField(f, "hz").c_str());
+    if (hz >= q.minHz && hz <= q.maxHz) add(edits[i].entry, &edits[i]);
+  }
+  // (Only the newest emissions were read: since when.)
+  if (static_cast<int>(es.size()) >= q.limit) return json(s + "],\"complete\":false,\"since\":" + num(es.back().startUtc, 3) + "}");
+  return json(s + "],\"complete\":true}");
+}
+
+std::string ClassifierApp::saveLogEntry(const std::vector<JsonField>& a) {
+  LogEdit e;
+  e.edit = jsonField(a, "edit");
+  e.entry = jsonField(a, "entry");
+  if (e.edit.size() > 16000 || e.entry.size() > 32000) return "too_long";
+  std::vector<JsonField> f, x;
+  if (!parseJsonObject(e.entry, x, nullptr) || (!e.edit.empty() && !parseJsonObject(e.edit, f, nullptr))) return "bad_entry";
+  if (f.empty()) e.edit.clear();
+  e.session = std::atoll(jsonField(x, "session").c_str());
+  e.rx = std::atoi(jsonField(x, "rx").c_str());
+  e.emission = static_cast<uint64_t>(std::atoll(jsonField(x, "id").c_str()));
+  e.utc = std::atof(jsonField(x, "start").c_str());
+  if (!e.session || !e.emission) return "bad_entry";
+  {
+    std::lock_guard<std::mutex> l(storeMu_);
+    if (!store_.putLogEdit(e)) return "cannot_write";
+  }
+  web_.broadcastText("{\"type\":\"radio_log\"}");
+  return "";
+}
+
+void ClassifierApp::onMarkerSpeed(const std::string& marker, double wpm) {
+  const double now = unixNowSeconds();
+  {
+    std::lock_guard<std::mutex> l(markerSpeedMu_);
+    auto it = markerSpeedSaved_.find(marker);
+    if (it != markerSpeedSaved_.end() && (std::fabs(it->second.first - wpm) < 1.5 || now - it->second.second < 60.0)) return;
+    markerSpeedSaved_[marker] = {wpm, now};
+  }
+  std::string folder;
+  {
+    std::lock_guard<std::mutex> l(sideMu_);
+    folder = frequenciesFolder_;
+  }
+  if (folder.empty()) return;
+  {
+    std::lock_guard<std::mutex> l(markersMu_);
+    const std::string path = pathIn(folder, myMarkersFile());
+    auto ms = readMarkers(path);
+    bool changed = false;
+    for (auto& m : ms)
+      if (m.id == marker && std::fabs(m.cwWpm - wpm) >= 1.5) {
+        m.cwWpm = std::round(wpm * 10) / 10;
+        changed = true;
+      }
+    // (The rules are not reloaded: the decoders have the speed already.)
+    if (!changed || !writeFile(path, markersDoc(ms))) return;
+  }
+  web_.broadcastText("{\"type\":\"my_markers\"}");
+}
+
+void ClassifierApp::onLockSpeed(const std::string& lock, double wpm) {
+  const double now = unixNowSeconds();
+  {
+    std::lock_guard<std::mutex> l(markerSpeedMu_);
+    auto it = lockSpeedSaved_.find(lock);
+    if (it != lockSpeedSaved_.end() && (std::fabs(it->second.first - wpm) < 1.5 || now - it->second.second < 60.0)) return;
+    lockSpeedSaved_[lock] = {wpm, now};
+  }
+  std::string folder;
+  {
+    std::lock_guard<std::mutex> l(sideMu_);
+    folder = frequenciesFolder_;
+  }
+  if (folder.empty()) return;
+  {
+    std::lock_guard<std::mutex> l(markersMu_);
+    const std::string path = pathIn(folder, kLocksFile);
+    auto ks = readLocks(path);
+    bool changed = false;
+    for (auto& k : ks)
+      if (k.id == lock && std::fabs(k.cwWpm - wpm) >= 1.5) {
+        k.cwWpm = std::round(wpm * 10) / 10;
+        changed = true;
+      }
+    // (The receivers are not given the locks again: the decoder has the speed.)
+    if (!changed || !writeFile(path, locksDoc(ks))) return;
+  }
+  web_.broadcastText("{\"type\":\"locks\"}");
+}
+
+namespace {
+
+// A row for the window's Excel file: its text is what was received, not the
+// decoders' remarks on the signal.
+std::string exportRowJson(const ExportRow& r) {
+  const StoredEmission& e = r.emission;
+  double baud = 0;
+  std::vector<JsonField> f;
+  if (e.features.find("\"modulation\":\"FSK\"") != std::string::npos && parseJsonObject(e.features, f, nullptr)) baud = std::atof(jsonField(f, "symbol_rate").c_str());
+  const Received got = receivedOf(r.decodes);
+  return "{\"session\":" + std::to_string(e.session) + ",\"id\":" + std::to_string(e.id) + ",\"rx\":" + std::to_string(e.rx) + ",\"start\":" + num(e.startUtc, 3) +
+         ",\"end\":" + num(e.endUtc, 3) + ",\"centre\":" + num(e.centreHz, 1) + (e.id ? ",\"lo\":" + num(e.loHz, 1) + ",\"hi\":" + num(e.hiHz, 1) + ",\"snr\":" + num(e.meanSnrDb, 1) : std::string()) +
+         ",\"label\":" + jsonQuote(e.label) + ",\"modulation\":" + jsonQuote(emissionDesignator(e.label, r.decodes.empty() ? "" : r.decodes.front().text, baud)) +
+         ",\"received\":" + jsonQuote(got.text) + ",\"detail\":" + jsonQuote(got.detail) + (e.features.empty() ? std::string() : ",\"features\":" + e.features) + "}";
+}
+
+}  // namespace
+
+// What the filters select of the log, the latest first. With `place` (empty at
+// first) a part of it, of up to `limit` emissions: where the next one begins
+// is in the header X-Next-Place, empty after the last. Without it all of it,
+// up to `limit` emissions; X-Total-Count says how many rows there are. It is
+// read in parts either way: the receivers write to the log meanwhile.
+HttpResponse ClassifierApp::apiExport(const HttpRequest& r, ExportAs as) {
+  Query q = queryOf(r);
+  HttpResponse out;
+  const auto given = r.query.find("place");
+  const bool part = given != r.query.end();
+  int64_t total = 0;
+  if (!part) {
+    std::lock_guard<std::mutex> l(storeMu_);
+    total = store_.exportCount(q);
+    if (r.query.count("count")) return json("{\"count\":" + std::to_string(total) + "}");
+  }
+  constexpr int kPart = 2000;
+  int left = static_cast<int>(std::clamp(param(r, "limit", part ? kPart : 100000), 1.0, 100000.0));
+  std::string place = part ? given->second : std::string(), rows;
+  bool first = place.empty();
+  do {
+    q.limit = std::min(left, kPart);
+    std::vector<ExportRow> got;
+    {
+      std::lock_guard<std::mutex> l(storeMu_);
+      got = store_.exportRows(q, place);
+    }
+    left -= q.limit;
+    if (as == ExportAs::Csv) {
+      // (Marked as UTF-8, or Excel garbles what is not English: Cyrillic
+      // Morse, the user's markers.)
+      rows += (first ? "\xEF\xBB\xBF" : "") + Store::csvOf(got, first);
+    } else if (as == ExportAs::Json) {
+      const std::string a = got.empty() ? std::string() : Store::jsonOf(got);  // "[ ... ]"
+      if (!a.empty()) rows += (rows.empty() ? "" : ",") + a.substr(1, a.rfind(']') - 1);
+    } else {
+      for (const ExportRow& x : got) rows += (rows.empty() ? "" : ",\n") + exportRowJson(x);
+    }
+    first = false;
+  } while (!part && left > 0 && !place.empty());
+  if (as == ExportAs::Rows) {
+    out = json("[" + rows + "]");
+  } else {
+    out.body = as == ExportAs::Csv ? std::move(rows) : "[" + rows + "]";
+    out.contentType = as == ExportAs::Csv ? "text/csv; charset=utf-8" : "application/json";
+    out.extraHeaders = std::string("Content-Disposition: attachment; filename=\"hf_classifier.") + (as == ExportAs::Csv ? "csv" : "json") + "\"\r\n";
+  }
+  out.extraHeaders += part ? "X-Next-Place: " + place + "\r\n" : "X-Total-Count: " + std::to_string(total) + "\r\n";
   return out;
 }
 

@@ -54,6 +54,10 @@ struct FakeConfig {
   // empty, no IQ) until a client selects one by index, name or serial.
   // Placeholder: how headless really behaves without a radio is unknown.
   bool noDeviceUntilSelected = false;
+  // The receiver not started (SDRconnect's play button not pressed, as on a
+  // user's PC 2026-11-29): "started" is false and no IQ comes until a
+  // client sends device_stream_enable true.
+  bool receiverStopped = false;
   // As SDRconnect_headless 2026-11 did on a user's PC just after starting:
   // for this long, active_device answers "Refreshing..." and nothing else
   // is answered or done. 0: ready at once.
@@ -64,7 +68,18 @@ struct FakeConfig {
   // starting `dropAfterSeconds` after the stream starts (< 0: never).
   double dropAfterSeconds = -1.0;
   double dropSeconds = 0.0;
+  // Fault injection: once, `freezeSeconds` long, starting `freezeAfterSeconds`
+  // after the stream starts (< 0: never), it sends nothing at all and does
+  // not answer pings, keeping the connection open (a frozen SDRconnect).
+  double freezeAfterSeconds = -1.0;
+  double freezeSeconds = 0.0;
   uint32_t seed = 1;
+  // The primary device's audio stream while it is enabled: this, mono at
+  // 48 kHz, looped (as S16 stereo, both channels alike); silence when empty.
+  std::vector<float> audio;
+  // In place of noise and tones: this IQ (interleaved I, Q; a recording),
+  // looped, for the primary device.
+  std::vector<int16_t> iq;
 };
 
 class FakeSdrconnect {
@@ -83,6 +98,9 @@ class FakeSdrconnect {
   }
   uint64_t pairsSent(int device) const { return sent_[device]; }
   uint64_t pairsDropped(int device) const { return dropped_[device]; }
+  uint64_t audioFramesSent() const { return audioSent_; }
+  int connections() const { return connections_; }  // accepted so far
+  bool frozen() const { return frozen_; }
   std::vector<std::string> receivedEvents() const;
 
  private:
@@ -114,9 +132,14 @@ class FakeSdrconnect {
   std::vector<Pending> pending_;
   std::vector<std::string> events_;
   bool iqEnabled_ = false, audioEnabled_ = false, spectrumEnabled_ = false;
+  std::atomic<uint64_t> audioSent_{0};
+  std::atomic<int> connections_{0};
+  std::atomic<bool> frozen_{false};
+  std::size_t iqPos_ = 0;
   bool deviceEnabled_[2] = {true, false};
   bool dual_ = false;
   bool deviceOpen_ = true;
+  bool streaming_ = true;  // the receiver started (device_stream_enable)
   std::atomic<uint64_t> sent_[2] = {}, dropped_[2] = {};
   // Signal generator state per device.
   double phase_[2][8] = {};

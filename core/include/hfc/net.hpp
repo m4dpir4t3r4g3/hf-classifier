@@ -29,6 +29,10 @@ class TcpSocket {
   long recvSome(void* data, std::size_t n);
   // 0 (the default) blocks without limit.
   void setRecvTimeout(int ms);
+  // Waits up to `ms` for data (or the peer closing) to read: 1 readable, 0
+  // the time passed, -1 error. (A receive timeout leaves a Windows socket
+  // "in an indeterminate state"; a wait does not.)
+  int waitReadable(int ms);
   void setNoDelay(bool on);
   // Unblocks a recvSome() waiting in another thread; the socket stays open.
   void shutdown();

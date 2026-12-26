@@ -12,6 +12,7 @@
 #include "PskModulator.h"
 #include "hfc/pipeline.hpp"
 #include "iq_scene.hpp"
+#include "morse/synth.hpp"
 #include "test_framework.hpp"
 
 using namespace hfc;
@@ -115,8 +116,8 @@ int count(const Run& r, const std::string& decoder) {
 }
 
 std::set<std::string> allBut(const std::string& keep) {
-  std::set<std::string> s = {"CW", "PSK", "RTTY", "SITOR-B", "DSC", "ALE", "Akula", "4:3 code", "FAX", "SSTV", "TIME", "DRM",
-                             "FT8", "FT4", "WSPR", "HFDL"};
+  std::set<std::string> s = {"CW",  "PSK", "RTTY", "SITOR-B", "DSC", "ALE",  "Akula", "4:3 code", "Serial modem", "FAX",
+                             "SSTV", "TIME", "DRM", "FT8",    "FT4", "WSPR", "HFDL",  "Voice"};
   s.erase(keep);
   return s;
 }
@@ -260,6 +261,74 @@ TEST(policy_user_windows) {
   // Set while running (as from the window): from then on.
   const Run c = play(sc, plain, 10.0, [&](Pipeline& p) { p.setDecoderPolicy(ruled); });
   CHECK(near(c, -10000).find("VWKP") != std::string::npos);
+}
+
+// A decoder chosen for a window that listens to the second audio view
+// (HFDL; FAX, SSTV, TIME and DRM on a wide emission) once read past the end
+// of a session that had only one: the program crashed as soon as such an
+// emission appeared (a user's PC, 2026-11-20). Every choosable decoder, on
+// a 2.4 kHz wide emission and a narrow one.
+TEST(policy_every_chosen_decoder_gets_the_audio_it_listens_to) {
+  testing::IqScene sc(kRate, 8);
+  sc.addUsbAudio(scaled(multiTone(8, 7), kSig), 12000, 10000 - 1500, 0.5);  // 750..2250 Hz: 1.6 kHz
+  sc.addUsbAudio(scaled(psk31(8), kSig), 12000, -10000 - 1500, 0.5);
+  sc.addNoiseInBand(20 * std::log10(kSig) - 15, 2500, 4);
+  for (const std::string& name : DecoderHost::chosenDecoders()) {
+    const int before = DecoderHost::viewMisses();
+    DecoderHost::Config ruled;
+    ruled.rules = std::make_shared<std::vector<DecodeRule>>(std::vector<DecodeRule>{
+        {kCentre + 8000, kCentre + 12000, name}, {kCentre - 12000, kCentre - 8000, name}});
+    const Run r = play(sc, ruled);
+    std::printf("    %-16s %zu decodes, %zu sessions\n", name.c_str(), r.decodes.size(), r.usage.sessions.size());
+    const int misses = DecoderHost::viewMisses() - before;
+    if (misses) std::printf("      %d decoders wanted a view the session lacks\n", misses);
+    CHECK(misses == 0);
+  }
+}
+
+// A lock made while its station is being read (the user's "Lock" on a
+// decoded emission) takes over the decoder reading it: the text goes on
+// where it was, nothing twice and nothing lost, the rest the lock's. A lock
+// removed publishes what it holds; the station gets a session again.
+TEST(policy_a_lock_takes_over_the_decoder_reading_its_station) {
+  morse::SynthConfig mc;
+  mc.sampleRate = 12000;
+  mc.toneHz = 1500;
+  mc.wpm = 20;
+  mc.seed = 4;
+  const auto words = morse::synthesize("CQ CQ CQ DE LZ1ABC LZ1ABC LZ1ABC PSE K CQ CQ DE LZ1ABC LZ1ABC K", mc);
+  const double len = static_cast<double>(words.samples.size()) / 12000;
+  testing::IqScene sc(kRate, 48);  // (a length the scene's transforms take)
+  CHECK(len + 4 < 48);
+  sc.addUsbAudio(scaled(words.samples, kSig), 12000, 5000 - 1500, 1);
+  sc.addNoiseInBand(20 * std::log10(kSig) - 15, 2500, 6);
+  DecoderHost::Config locked;
+  locked.locks = std::make_shared<std::vector<DecodeLock>>(std::vector<DecodeLock>{{"l1", kCentre + 5000, 0, "CW"}});
+  const Run r = play(sc, DecoderHost::Config(), 9.0, [&](Pipeline& p) { p.setDecoderPolicy(locked); });
+  std::string text, own;
+  for (const auto& d : r.decodes)
+    if (d.decoder == "CW" && std::fabs(d.freqHz - kCentre - 5000) < 200) {
+      std::printf("    %.1f s [%s] %s\n", d.utc - kT0, d.text.c_str(), d.lock.c_str());
+      text += d.text + " ";
+      if (d.lock == "l1") own += d.text + " ";
+    }
+  int calls = 0;
+  for (std::size_t at = text.find("LZ1ABC"); at != std::string::npos; at = text.find("LZ1ABC", at + 1)) ++calls;
+  CHECK(text.find("CQ CQ CQ DE LZ1ABC") != std::string::npos && text.find("PSE K") != std::string::npos);
+  CHECK(calls == 5);
+  CHECK(own.find("LZ1ABC LZ1ABC K") != std::string::npos);
+  bool lockSession = false;
+  for (const auto& s : r.usage.sessions) lockSession = lockSession || s.state == "locked" || s.state == "waiting";
+  CHECK(lockSession);
+
+  // Removed while it reads: what it holds is published, the station's next
+  // emission gets a session of its own again (and is read there).
+  const Run u = play(sc, locked, 9.0, [&](Pipeline& p) { p.setDecoderPolicy(DecoderHost::Config()); });
+  std::string after;
+  for (const auto& d : u.decodes)
+    if (d.decoder == "CW" && std::fabs(d.freqHz - kCentre - 5000) < 200) after += d.text + " ";
+  std::printf("    removed at 9 s: [%s]\n", after.c_str());
+  CHECK(after.find("CQ CQ CQ DE") != std::string::npos && after.find("LZ1ABC LZ1ABC K") != std::string::npos);
 }
 
 TEST(policy_chosen_decoder_names) {

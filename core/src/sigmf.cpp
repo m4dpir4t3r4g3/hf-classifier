@@ -52,8 +52,54 @@ bool SigmfWriter::open(const std::string& basePath, const Global& g, std::string
   return true;
 }
 
+namespace {
+
+// cf32_le, byte by byte: little endian on any host.
+bool writeCf32(std::FILE* f, const std::complex<float>* iq, std::size_t pairs) {
+  std::vector<uint8_t> bytes(pairs * 8);
+  for (std::size_t i = 0; i < pairs; ++i) {
+    const float parts[2] = {iq[i].real(), iq[i].imag()};
+    for (int k = 0; k < 2; ++k) {
+      uint32_t v;
+      std::memcpy(&v, &parts[k], 4);
+      uint8_t* b = &bytes[8 * i + 4 * static_cast<std::size_t>(k)];
+      b[0] = static_cast<uint8_t>(v);
+      b[1] = static_cast<uint8_t>(v >> 8);
+      b[2] = static_cast<uint8_t>(v >> 16);
+      b[3] = static_cast<uint8_t>(v >> 24);
+    }
+  }
+  return std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+}
+
+}  // namespace
+
+bool SigmfWriter::write(const std::complex<float>* iq, std::size_t pairs, bool newCapture, double centerHz, double utc) {
+  if (!data_) return false;
+  if (global_.datatype != "cf32_le") {
+    std::vector<int16_t> s(pairs * 2);
+    for (std::size_t i = 0; i < pairs; ++i) {
+      s[2 * i] = static_cast<int16_t>(std::lround(std::clamp(iq[i].real(), -1.0f, 1.0f) * 32767.0f));
+      s[2 * i + 1] = static_cast<int16_t>(std::lround(std::clamp(iq[i].imag(), -1.0f, 1.0f) * 32767.0f));
+    }
+    return write(s.data(), pairs, newCapture, centerHz, utc);
+  }
+  if (newCapture || captures_.empty()) {
+    if (!captures_.empty() && captures_.back().start == written_) captures_.pop_back();
+    captures_.push_back({written_, centerHz, utc});
+  }
+  if (!writeCf32(data_, iq, pairs)) return false;
+  written_ += pairs;
+  return true;
+}
+
 bool SigmfWriter::write(const int16_t* iq, std::size_t pairs, bool newCapture, double centerHz, double utc) {
   if (!data_) return false;
+  if (global_.datatype == "cf32_le") {
+    std::vector<std::complex<float>> c(pairs);
+    for (std::size_t i = 0; i < pairs; ++i) c[i] = {iq[2 * i] / 32768.0f, iq[2 * i + 1] / 32768.0f};
+    return write(c.data(), pairs, newCapture, centerHz, utc);
+  }
   if (newCapture || captures_.empty()) {
     // Two segments may not start at the same sample.
     if (!captures_.empty() && captures_.back().start == written_) captures_.pop_back();
@@ -89,7 +135,7 @@ bool SigmfWriter::close(std::string* error) {
   JsonWriter j;
   j.beginObject();
   j.key("global").beginObject();
-  j.key("core:datatype").value("ci16_le");
+  j.key("core:datatype").value(global_.datatype == "cf32_le" ? "cf32_le" : "ci16_le");
   j.key("core:sample_rate").value(global_.sampleRate);
   j.key("core:version").value("1.2.0");
   j.key("core:num_channels").value(1);

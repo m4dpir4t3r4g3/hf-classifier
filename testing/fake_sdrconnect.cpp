@@ -76,6 +76,10 @@ FakeSdrconnect::FakeSdrconnect(FakeConfig cfg) : cfg_(std::move(cfg)), rng_(cfg_
     deviceOpen_ = false;
     props_[0][sc::prop::kActiveDevice] = "";
   }
+  if (cfg_.receiverStopped) {
+    streaming_ = false;
+    props_[0][sc::prop::kStarted] = "false";
+  }
   noiseSigma_ = 32767.0 * std::pow(10.0, cfg_.noiseDbfs / 20.0) / std::sqrt(2.0);
   noiseState_ ^= cfg_.seed;
 }
@@ -121,7 +125,7 @@ bool FakeSdrconnect::sendTo(const std::string& text) {
     std::lock_guard<std::mutex> lock(connMu_);
     c = conn_;
   }
-  return c && c->sendText(text);
+  return c && !frozen_ && c->sendText(text);
 }
 
 void FakeSdrconnect::acceptLoop() {
@@ -130,6 +134,8 @@ void FakeSdrconnect::acceptLoop() {
     if (!s.valid()) continue;
     auto ws = std::make_shared<WebSocket>();
     if (!ws->accept(std::move(s), 2000, nullptr)) continue;
+    ws->setAnswerPings(!frozen_);  // (a frozen SDRconnect stays frozen for a new connection)
+    ++connections_;
     {
       std::lock_guard<std::mutex> lock(mu_);
       // Streams are enabled per connection.
@@ -206,6 +212,13 @@ void FakeSdrconnect::handle(const std::string& text) {
       if (k == d || both) pending_.push_back({due, k, m.property, value});
   } else if (m.eventType == sc::event::kIqStreamEnable) {
     iqEnabled_ = on;
+  } else if (m.eventType == sc::event::kDeviceStreamEnable) {
+    // The play button: the receiver starts or stops (reported as "started").
+    if (streaming_ == on) return;
+    streaming_ = on;
+    props_[0][sc::prop::kStarted] = on ? "true" : "false";
+    lock.unlock();
+    report(0, sc::prop::kStarted, sc::event::kPropertyChanged);
   } else if (m.eventType == sc::event::kAudioStreamEnable) {
     audioEnabled_ = on;
   } else if (m.eventType == sc::event::kSpectrumEnable) {
@@ -249,6 +262,14 @@ void FakeSdrconnect::handle(const std::string& text) {
 
 void FakeSdrconnect::generate(int d, std::size_t pairs, std::vector<int16_t>& out) {
   out.resize(pairs * 2);
+  if (d == 0 && cfg_.iq.size() >= 2) {
+    for (std::size_t i = 0; i < pairs; ++i) {
+      out[2 * i] = cfg_.iq[iqPos_];
+      out[2 * i + 1] = cfg_.iq[iqPos_ + 1];
+      iqPos_ = (iqPos_ + 2) % (cfg_.iq.size() & ~std::size_t(1));
+    }
+    return;
+  }
   double rate;
   {
     std::lock_guard<std::mutex> lock(mu_);
@@ -300,8 +321,11 @@ void FakeSdrconnect::streamLoop() {
   double carry[2] = {0, 0};
   double streamStart = -1.0;
   bool dropDone = false;
+  double firstIqAt = -1.0;
   std::vector<int16_t> iq;
   std::vector<uint8_t> msg;
+  double audioCarry = 0;
+  std::size_t audioPos = 0;
   while (running_) {
     const double t = now();
     if (t < next) {
@@ -314,7 +338,7 @@ void FakeSdrconnect::streamLoop() {
 
     // Property changes that have become due.
     std::vector<Pending> due;
-    bool iqOn, enabled[2], dual;
+    bool iqOn, audioOn, enabled[2], dual;
     double rate[2];
     {
       std::lock_guard<std::mutex> lock(mu_);
@@ -327,13 +351,60 @@ void FakeSdrconnect::streamLoop() {
           ++it;
         }
       }
-      iqOn = iqEnabled_ && deviceOpen_;
+      iqOn = iqEnabled_ && deviceOpen_ && streaming_;
+      audioOn = audioEnabled_ && deviceOpen_;
       enabled[0] = deviceEnabled_[0];
       enabled[1] = deviceEnabled_[1];
       dual = dual_;
       for (int d = 0; d < 2; ++d) rate[d] = std::strtod(props_[d][sc::prop::kSampleRate].c_str(), nullptr);
     }
     for (const auto& p : due) report(p.device, p.property, sc::event::kPropertyChanged);
+
+    if (audioOn) {
+      audioCarry += 48000.0 * tick;
+      const auto n = static_cast<std::size_t>(audioCarry);
+      audioCarry -= static_cast<double>(n);
+      std::vector<uint8_t> a(2 + 4 * n);
+      a[0] = 1;  // AudioPrimary
+      for (std::size_t i = 0; i < n; ++i) {
+        float v = 0;
+        if (!cfg_.audio.empty()) {
+          v = cfg_.audio[audioPos];
+          audioPos = (audioPos + 1) % cfg_.audio.size();
+        }
+        const auto s16 = static_cast<uint16_t>(static_cast<int16_t>(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f));
+        for (int c = 0; c < 2; ++c) {
+          a[2 + 4 * i + 2 * static_cast<std::size_t>(c)] = static_cast<uint8_t>(s16);
+          a[3 + 4 * i + 2 * static_cast<std::size_t>(c)] = static_cast<uint8_t>(s16 >> 8);
+        }
+      }
+      std::shared_ptr<WebSocket> c;
+      {
+        std::lock_guard<std::mutex> lock(connMu_);
+        c = conn_;
+      }
+      if (n && c && !frozen_ && c->sendBinary(a.data(), a.size())) audioSent_ += n;
+    } else {
+      audioCarry = 0;
+    }
+
+    // Frozen: nothing sent, pings unanswered, the connection left open; by
+    // the time since the IQ first started, whatever is enabled meanwhile.
+    if (iqOn && firstIqAt < 0) firstIqAt = t;
+    {
+      const double since = firstIqAt < 0 ? -1.0 : t - firstIqAt;
+      const bool freeze = cfg_.freezeAfterSeconds >= 0 && since >= cfg_.freezeAfterSeconds &&
+                          since < cfg_.freezeAfterSeconds + cfg_.freezeSeconds;
+      if (freeze != frozen_.load()) {
+        frozen_ = freeze;
+        std::shared_ptr<WebSocket> c;
+        {
+          std::lock_guard<std::mutex> lock(connMu_);
+          c = conn_;
+        }
+        if (c) c->setAnswerPings(!freeze);
+      }
+    }
 
     if (!iqOn) {
       streamStart = -1.0;
@@ -344,6 +415,7 @@ void FakeSdrconnect::streamLoop() {
     const double elapsed = t - streamStart;
     const bool dropping = cfg_.dropAfterSeconds >= 0 && !dropDone && elapsed >= cfg_.dropAfterSeconds &&
                           elapsed < cfg_.dropAfterSeconds + cfg_.dropSeconds;
+    if (frozen_) continue;
     if (cfg_.dropAfterSeconds >= 0 && elapsed >= cfg_.dropAfterSeconds + cfg_.dropSeconds) dropDone = true;
     for (int d = 0; d < (dual ? 2 : 1); ++d) {
       if (!enabled[d]) continue;

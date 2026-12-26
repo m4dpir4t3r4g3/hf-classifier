@@ -19,6 +19,7 @@ struct RunOptions {
   std::string settingsPath;   // changes from the UI are saved here ("" = not saved)
   std::string dbPath;
   std::string frequenciesDir;  // frequency lists are read from here ("" = none but the built-in)
+  std::string interferencePath;  // the interference near the receiver, kept between live runs ("" = not kept)
   bool openWindow = false;    // open the UI once it is up
   // Live: set these on SDRconnect first ("" leaves them).
   std::string rate, centre;
@@ -51,6 +52,9 @@ struct RunHooks {
 };
 
 enum RunResult { kRunOk = 0, kRunFailed = 1, kRunAlreadyRunning = 3 };
+// hf_classifier's exit code when the window's port is in use (for
+// HFClassifier.exe, which runs it as its worker and says so).
+constexpr int kExitPortBusy = 4;
 
 // Runs until `stop` (or, for playback with exitAtEnd, the end of the
 // recording). If the program already runs on the same port, opens its

@@ -9,8 +9,10 @@
 #include <cstdlib>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "fake_sdrconnect.hpp"
+#include "wav.hpp"
 
 namespace {
 
@@ -30,7 +32,9 @@ void usage() {
                "  --read-only              report can_control=false\n"
                "  --refreshing S           for S s after start, active_device is \"Refreshing...\"\n"
                "                           and nothing else is answered (as SDRconnect_headless did)\n"
-               "  --no-device              no radio open until one is selected (as headless may start)\n");
+               "  --no-device              no radio open until one is selected (as headless may start)\n"
+               "  --audio FILE.wav         the audio stream (what SDRconnect plays): this file, looped\n"
+               "  --iq FILE.sigmf-data     the IQ: this recording (ci16_le), looped (set --rate and --center to its own)\n");
 }
 
 std::atomic<bool> g_stop{false};
@@ -70,6 +74,33 @@ int main(int argc, char** argv) {
     else if (a == "--read-only") cfg.canControl = false;
     else if (a == "--refreshing") cfg.refreshingSeconds = std::atof(next().c_str());
     else if (a == "--no-device") cfg.noDeviceUntilSelected = true;
+    else if (a == "--iq") {
+      const std::string path = next();
+      std::FILE* f = std::fopen(path.c_str(), "rb");
+      if (!f) {
+        std::fprintf(stderr, "%s: cannot open\n", path.c_str());
+        return 2;
+      }
+      std::vector<int16_t> buf(1 << 20);
+      std::size_t n;
+      while ((n = std::fread(buf.data(), sizeof(int16_t), buf.size(), f)) > 0) cfg.iq.insert(cfg.iq.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
+      std::fclose(f);
+    } else if (a == "--audio") {
+      std::vector<float> in;
+      double rate = 0;
+      std::string error;
+      const std::string path = next();
+      if (!hfc::testing::readWav(path, in, rate, error) || in.empty()) {
+        std::fprintf(stderr, "%s: %s\n", path.c_str(), error.c_str());
+        return 2;
+      }
+      // To SDRconnect's 48 kHz (linear interpolation).
+      const double step = rate / 48000.0;
+      for (double x = 0; x + 1 < static_cast<double>(in.size()); x += step) {
+        const auto k = static_cast<std::size_t>(x);
+        cfg.audio.push_back(static_cast<float>(in[k] + (in[k + 1] - in[k]) * (x - static_cast<double>(k))));
+      }
+    }
     else {
       usage();
       return a == "-h" || a == "--help" ? 0 : 2;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(sdrconnect_classifier VERSION 0.6.0 LANGUAGES C CXX)
+project(sdrconnect_classifier VERSION 0.9.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -71,6 +71,45 @@ add_library(pskdsp STATIC
 target_include_directories(pskdsp PUBLIC decoders/psk)
 set_target_properties(pskdsp PROPERTIES COMPILE_OPTIONS "")
 
+# whisper.cpp (third_party/whisper.cpp), for transcribing what the operator
+# hears (core/src/transcriber.cpp). CPU only; ggml's CPU code is built once
+# per processor generation (ggml-cpu-*.dll) and the best one for this
+# processor is loaded at run time, so the program also runs without AVX2.
+# That needs ggml as shared libraries: whisper.dll, ggml.dll, ggml-base.dll
+# and the ggml-cpu-*.dll go next to the programs.
+option(HFC_WHISPER "Build whisper.cpp in, for voice transcription" ON)
+if(HFC_WHISPER)
+  get_directory_property(HFC_SAVED_OPTIONS COMPILE_OPTIONS)
+  set_directory_properties(PROPERTIES COMPILE_OPTIONS "$<$<C_COMPILER_ID:MSVC>:/utf-8>;$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)  # (their option()s take the values set here)
+  set(BUILD_SHARED_LIBS ON)
+  set(GGML_NATIVE OFF)
+  set(GGML_BACKEND_DL ON)
+  set(GGML_CPU_ALL_VARIANTS ON)
+  set(GGML_OPENMP OFF)
+  set(GGML_CCACHE OFF)
+  set(WHISPER_BUILD_TESTS OFF)
+  set(WHISPER_BUILD_EXAMPLES OFF)
+  set(WHISPER_BUILD_SERVER OFF)
+  set(WHISPER_ALL_WARNINGS OFF)
+  add_subdirectory(third_party/whisper.cpp EXCLUDE_FROM_ALL)
+  set(BUILD_SHARED_LIBS OFF)
+  set_directory_properties(PROPERTIES COMPILE_OPTIONS "${HFC_SAVED_OPTIONS}")
+  # The CPU variants are loaded, not linked: built with whatever uses whisper.
+  add_custom_target(hfc_whisper_cpu)
+  get_property(HFC_GGML_TARGETS DIRECTORY third_party/whisper.cpp/ggml/src PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(t ${HFC_GGML_TARGETS} whisper)
+    if(t MATCHES "^ggml-cpu")
+      add_dependencies(hfc_whisper_cpu ${t})
+    endif()
+    # Next to the programs (they set bin/ for themselves).
+    get_target_property(type ${t} TYPE)
+    if(type MATCHES "SHARED_LIBRARY|MODULE_LIBRARY")
+      set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    endif()
+  endforeach()
+endif()
+
 # The mode catalogue (catalogue/modes.json), embedded for the matcher.
 set(HFC_CATALOGUE_CPP ${CMAKE_CURRENT_BINARY_DIR}/catalogue_data.cpp)
 add_custom_command(
@@ -116,13 +155,20 @@ add_library(hfc_core STATIC
   core/src/drm.cpp
   core/src/http_get.cpp
   core/src/akula.cpp
+  core/src/voice.cpp
+  core/src/voice_finder.cpp
+  core/src/voice_clean.cpp
+  core/src/cw.cpp
   core/src/constant_weight.cpp
+  core/src/serial_modem.cpp
+  core/src/stanag4285.cpp
+  core/src/interference.cpp
   core/src/channelizer.cpp
   core/src/client.cpp
   core/src/codec.cpp
   core/src/decoder_host.cpp
   core/src/detector.cpp
-  core/src/dsp.cpp core/src/features.cpp
+  core/src/ale_finder.cpp core/src/dsp.cpp core/src/features.cpp core/src/fine_history.cpp
   core/src/file.cpp
   core/src/ftx_decoder.cpp
   core/src/iq_clock.cpp
@@ -135,8 +181,11 @@ add_library(hfc_core STATIC
   core/src/sdrconnect.cpp
   core/src/sigmf.cpp
   core/src/store.cpp
+  core/src/telegraph.cpp
+  core/src/traffic_log.cpp
   core/src/web_server.cpp
   core/src/websocket.cpp
+  core/src/wide_signal.cpp
 )
 target_include_directories(hfc_core PUBLIC core/include)
 target_link_libraries(hfc_core PUBLIC Threads::Threads ft8lib sqlite3 navtex_core morse_core pskdsp)
@@ -145,8 +194,19 @@ if(WIN32)
 endif()
 target_compile_definitions(hfc_core PUBLIC HFC_VERSION="${PROJECT_VERSION}")
 
+# Voice transcription (core/include/hfc/transcriber.hpp): with whisper.cpp
+# when HFC_WHISPER is on, else a stand-in that reports it is not built in.
+add_library(hfc_transcriber STATIC core/src/transcriber.cpp)
+target_link_libraries(hfc_transcriber PUBLIC hfc_core)
+if(HFC_WHISPER)
+  target_link_libraries(hfc_transcriber PRIVATE whisper)
+  target_compile_definitions(hfc_transcriber PRIVATE HFC_HAVE_WHISPER)
+  add_dependencies(hfc_transcriber hfc_whisper_cpu)
+endif()
+
 # A stand-in for SDRconnect's WebSocket server (tests, development).
-add_library(hfc_testing STATIC testing/fake_sdrconnect.cpp testing/iq_scene.cpp testing/demo_scene.cpp)
+add_library(hfc_testing STATIC testing/fake_sdrconnect.cpp testing/iq_scene.cpp testing/demo_scene.cpp testing/wav.cpp
+            testing/signals.cpp testing/hf_channel.cpp)
 target_include_directories(hfc_testing PUBLIC testing)
 target_link_libraries(hfc_testing PUBLIC hfc_core)
 
@@ -173,12 +233,12 @@ add_custom_command(
           -DFUNCTION=hfc::recordingTasksText -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS catalogue/recording_tasks.json cmake/embed.cmake
   COMMENT "Embedding the recording tasks")
-add_library(hfc_app STATIC app/classifier_app.cpp app/platform.cpp app/diagnostics.cpp app/log_capture.cpp app/runner.cpp app/sdrconnect_source.cpp
+add_library(hfc_app STATIC app/classifier_app.cpp app/platform.cpp app/diagnostics.cpp app/log_capture.cpp app/runner.cpp app/sdrconnect_source.cpp app/crash_guard.cpp app/auto_recorder.cpp
             app/settings.cpp ${HFC_UI_CPP} ${HFC_ICON_CPP} ${HFC_TASKS_CPP})
 target_include_directories(hfc_app PUBLIC app)
-target_link_libraries(hfc_app PUBLIC hfc_core hfc_testing)  # hfc_testing: the demo scene
+target_link_libraries(hfc_app PUBLIC hfc_core hfc_testing hfc_transcriber)  # hfc_testing: the demo scene
 if(WIN32)
-  target_link_libraries(hfc_app PUBLIC version)  # file versions, for the diagnostic report
+  target_link_libraries(hfc_app PUBLIC version dbghelp)  # file versions, for the diagnostic report; crash dumps
 endif()
 
 if(HFC_BUILD_TOOLS)
@@ -187,8 +247,11 @@ if(HFC_BUILD_TOOLS)
   if(WIN32)
     # Icon and version information, and the program for everyday use:
     # HFClassifier.exe, without a console, in the notification area.
-    set(HFC_ICON ${CMAKE_CURRENT_SOURCE_DIR}/app/resources/hf_classifier.ico)
-    file(TO_CMAKE_PATH "${HFC_ICON}" HFC_ICON)
+    # The icon is copied next to the .rc and named without a path: rc.exe
+    # reads the script in the ANSI code page, so a source tree under a
+    # non-ASCII folder (e.g. "Документи") would break an absolute path.
+    configure_file(app/resources/hf_classifier.ico ${CMAKE_CURRENT_BINARY_DIR}/hf_classifier.ico COPYONLY)
+    set(HFC_ICON hf_classifier.ico)
     configure_file(app/resources/hf_classifier.rc.in ${CMAKE_CURRENT_BINARY_DIR}/hf_classifier.rc @ONLY)
     target_sources(hf_classifier PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/hf_classifier.rc)
     target_link_libraries(hf_classifier PRIVATE shell32)
@@ -202,12 +265,22 @@ if(HFC_BUILD_TOOLS)
   target_link_libraries(sdrc_probe PRIVATE hfc_core)
   add_executable(hfc_features tools/hfc_features.cpp)
   target_link_libraries(hfc_features PRIVATE hfc_core)
+  add_executable(hfc_wide tools/hfc_wide.cpp)
+  target_link_libraries(hfc_wide PRIVATE hfc_core)
+  add_executable(hfc_voice tools/hfc_voice.cpp)
+  target_link_libraries(hfc_voice PRIVATE hfc_core)
+  add_executable(hfc_measure_bench tools/hfc_measure_bench.cpp)
+  target_link_libraries(hfc_measure_bench PRIVATE hfc_testing)
   add_executable(sdrc_record tools/sdrc_record.cpp)
   target_link_libraries(sdrc_record PRIVATE hfc_core)
   add_executable(make_test_scene tools/make_test_scene.cpp)
   target_link_libraries(make_test_scene PRIVATE hfc_testing)
   add_executable(make_busy_scene tools/make_busy_scene.cpp)
   target_link_libraries(make_busy_scene PRIVATE hfc_testing)
+  add_executable(hfc_cw tools/hfc_cw.cpp)
+  target_link_libraries(hfc_cw PRIVATE hfc_testing)
+  add_executable(hfc_transcribe tools/hfc_transcribe.cpp)
+  target_link_libraries(hfc_transcribe PRIVATE hfc_transcriber hfc_testing)
   add_executable(fake_sdrconnect tools/fake_sdrconnect.cpp)
   target_link_libraries(fake_sdrconnect PRIVATE hfc_testing)
   if(WIN32)
@@ -215,16 +288,24 @@ if(HFC_BUILD_TOOLS)
     #   cmake --build build --config Release --target installer
     set(HFC_PF86 "ProgramFiles(x86)")
     find_program(HFC_MAKENSIS makensis PATHS "$ENV{${HFC_PF86}}/NSIS" "$ENV{ProgramFiles}/NSIS")
+    # The installer's "Voice transcription" component: the folder with
+    # ggml-small-q8_0.bin and ggml-silero-v5.1.2.bin (the release job
+    # fetches them); empty, no such component.
+    set(HFC_MODEL_DIR "" CACHE PATH "Folder with the Whisper and Silero VAD models for the installer")
+    set(HFC_NSIS_MODELS "")
+    if(HFC_MODEL_DIR)
+      set(HFC_NSIS_MODELS "-DMODELDIR=${HFC_MODEL_DIR}")
+    endif()
     if(HFC_MAKENSIS)
       add_custom_target(
         installer
         # (UTF-8: setup.nsi has a byte order mark too; without one, makensis
         # reads the system's ANSI code page and the Bulgarian texts break.)
         COMMAND ${HFC_MAKENSIS} -V2 -WX -INPUTCHARSET UTF8 -DVERSION=${PROJECT_VERSION} "-DBINDIR=$<TARGET_FILE_DIR:HFClassifier>"
-                "-DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+                "-DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md" ${HFC_NSIS_MODELS}
                 "-DOUTFILE=${CMAKE_CURRENT_BINARY_DIR}/HFClassifier_Setup_${PROJECT_VERSION}.exe"
                 "${CMAKE_CURRENT_SOURCE_DIR}/installer/setup.nsi"
-        DEPENDS HFClassifier hf_classifier sdrc_probe sdrc_record
+        DEPENDS HFClassifier hf_classifier sdrc_probe sdrc_record $<$<BOOL:${HFC_WHISPER}>:hfc_whisper_cpu>
         COMMENT "Building the installer"
         VERBATIM)
     endif()
@@ -233,9 +314,9 @@ endif()
 
 if(HFC_BUILD_TESTS)
   enable_testing()
-  add_executable(hfc_tests tests/test_main.cpp tests/test_dsp.cpp tests/test_pipeline.cpp tests/test_store.cpp tests/test_app.cpp
+  add_executable(hfc_tests tests/test_main.cpp tests/test_dsp.cpp tests/test_pipeline.cpp tests/test_store.cpp tests/test_app.cpp tests/test_auto_record.cpp
                  tests/test_run.cpp tests/test_features.cpp
-                 tests/test_catalogue.cpp tests/test_frequency_list.cpp tests/test_dsc.cpp tests/test_hfdl.cpp tests/test_fax.cpp tests/test_sstv.cpp tests/test_timesig.cpp tests/test_wspr.cpp tests/test_drm.cpp tests/test_policy.cpp tests/test_akula.cpp tests/test_constant_weight.cpp tests/test_family_model.cpp tests/test_diagnostics.cpp)
+                 tests/test_catalogue.cpp tests/test_frequency_list.cpp tests/test_dsc.cpp tests/test_hfdl.cpp tests/test_fax.cpp tests/test_sstv.cpp tests/test_timesig.cpp tests/test_wspr.cpp tests/test_drm.cpp tests/test_policy.cpp tests/test_akula.cpp tests/test_ale3g.cpp tests/test_voice.cpp tests/test_voice_clean.cpp tests/test_cw.cpp tests/test_transcriber.cpp tests/test_constant_weight.cpp tests/test_serial_modem.cpp tests/test_stanag4285.cpp tests/test_interference.cpp tests/test_family_model.cpp tests/test_diagnostics.cpp tests/test_wide_signal.cpp tests/test_traffic_log.cpp tests/test_telegraph.cpp tests/test_fine_history.cpp tests/test_voice_finder.cpp tests/test_ale_finder.cpp)
   target_link_libraries(hfc_tests PRIVATE hfc_testing hfc_app)
   if(TARGET fake_sdrconnect)
     # Started by the tests in place of SDRconnect_headless.
@@ -243,4 +324,10 @@ if(HFC_BUILD_TESTS)
     target_compile_definitions(hfc_tests PRIVATE HFC_FAKE_SDRCONNECT="$<TARGET_FILE:fake_sdrconnect>")
   endif()
   add_test(NAME hfc_tests COMMAND hfc_tests)
+  # The Excel files are made by the window's page: tested where
+  # there is something to run its code.
+  find_program(HFC_NODE node)
+  if(HFC_NODE)
+    add_test(NAME workbook COMMAND ${HFC_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workbook.mjs)
+  endif()
 endif()

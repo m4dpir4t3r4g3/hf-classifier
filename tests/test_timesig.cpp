@@ -68,6 +68,26 @@ TEST(time_codes_dcf77_and_msf) {
   }
 }
 
+// One tone of a telegraph that idles goes on and off at the same moments of
+// every second: no time signal (4108.5 and 5443.9 kHz on a user's receiver).
+// RWM's ten pulses a second are, with the one on the second longer; ten alike
+// are what a radar of ten sweeps a second makes on a carrier (7730 kHz).
+TEST(time_signals_and_idling_telegraphs) {
+  auto keyed = [](double timesASecond, double on, double onTheSecond = 0) {
+    std::vector<float> a(8000 * 40);
+    double level = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const double t = static_cast<double>(i) / 8000, phase = std::fmod(t, 1.0) * timesASecond < onTheSecond ? 0.0 : std::fmod(t * timesASecond, 1.0);
+      level += ((phase < on ? 1.0 : 0.0) - level) * 0.05;
+      a[i] = static_cast<float>(0.5 * level * std::sin(2 * 3.14159265358979 * 800 * t));
+    }
+    return a;
+  };
+  for (const double bauds : {36.0, 40.0, 50.0, 100.0}) CHECK(decode(noisy(keyed(bauds / 2, 0.5), 12), 8000, 800).empty());
+  CHECK(decode(noisy(keyed(10, 0.2), 12), 8000, 800).empty());
+  CHECK(has(decode(noisy(keyed(10, 0.2, 0.4), 12), 8000, 800), "time signal: second pulses (exactly 1 s apart)"));
+}
+
 TEST(time_seconds_and_not_other_signals) {
   // A station that only ticks: 5 ms pulses each second over 0.5 s of 1 kHz tone.
   std::vector<float> lv;

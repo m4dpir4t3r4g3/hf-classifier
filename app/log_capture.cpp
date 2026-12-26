@@ -63,22 +63,45 @@ bool startOutputCapture(const std::string& path, const std::string& previousPath
   g_capturing = true;
   const int readFd = fds[0];
   g_reader = std::thread([readFd, file] {
+    // Each line begins with the local time it was written (a report showed
+    // what happened but not when, 2026-11-29); the date once, at the top.
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char head[64];
+    std::snprintf(head, sizeof head, "log started %04u-%02u-%02u %02u:%02u:%02u\n", st.wYear, st.wMonth, st.wDay, st.wHour,
+                  st.wMinute, st.wSecond);
+    std::string text = head;
+    bool lineStart = true;
     char buf[4096];
-    int n;
-    while ((n = _read(readFd, buf, sizeof(buf))) > 0) {
-      if (file) {
-        std::fwrite(buf, 1, static_cast<std::size_t>(n), file);
-        std::fflush(file);
+    int n = 0;
+    for (;;) {
+      for (int i = 0; i < n; ++i) {
+        if (lineStart) {
+          GetLocalTime(&st);
+          char t[16];
+          std::snprintf(t, sizeof t, "%02u:%02u:%02u ", st.wHour, st.wMinute, st.wSecond);
+          text += t;
+        }
+        text += buf[i];
+        lineStart = buf[i] == '\n';
       }
-      std::lock_guard<std::mutex> l(g_mu);
-      g_text.append(buf, static_cast<std::size_t>(n));
-      if (g_text.size() > kKeep + kKeep / 4) {
-        // From a whole line on.
-        std::size_t cut = g_text.size() - kKeep;
-        const std::size_t nl = g_text.find('\n', cut);
-        if (nl != std::string::npos) cut = nl + 1;
-        g_text.erase(0, cut);
+      if (!text.empty()) {
+        if (file) {
+          std::fwrite(text.data(), 1, text.size(), file);
+          std::fflush(file);
+        }
+        std::lock_guard<std::mutex> l(g_mu);
+        g_text += text;
+        text.clear();
+        if (g_text.size() > kKeep + kKeep / 4) {
+          // From a whole line on.
+          std::size_t cut = g_text.size() - kKeep;
+          const std::size_t nl = g_text.find('\n', cut);
+          if (nl != std::string::npos) cut = nl + 1;
+          g_text.erase(0, cut);
+        }
       }
+      if ((n = _read(readFd, buf, sizeof(buf))) <= 0) break;
     }
     _close(readFd);
     if (file) std::fclose(file);

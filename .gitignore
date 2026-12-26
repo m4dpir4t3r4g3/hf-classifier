@@ -11,3 +11,8 @@ sigidwiki_report.*
 /recordings/
 hfc_report_*.zip
 *.wav
+/reports/
+# Notes kept by the user beside the repository.
+/crashes.txt
+/err.txt
+/error.txt
