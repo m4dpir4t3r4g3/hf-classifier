@@ -160,13 +160,49 @@ std::vector<float> ftxAudio(const std::string& message, double toneHz, bool ft4,
   return out;
 }
 
+namespace {
+
+// Uniform in [0, 1) and normal, the same numbers from the same seed on every
+// system: the standard fixes std::mt19937's but not its distributions', and
+// each library has its own. (These are as MSVC's.)
+struct SameUniform {
+  double operator()(std::mt19937& rng) const {
+    const double low = static_cast<double>(rng());
+    const double high = static_cast<double>(rng());
+    return (low + high * 4294967296.0) / 18446744073709551616.0;
+  }
+};
+struct SameNormal {
+  SameUniform u;
+  double saved = 0;
+  bool have = false;
+  double operator()(std::mt19937& rng) {
+    if (have) {
+      have = false;
+      return saved;
+    }
+    double x, y, r2;
+    do {
+      x = 2 * u(rng) - 1;
+      y = 2 * u(rng) - 1;
+      r2 = x * x + y * y;
+    } while (r2 >= 1 || r2 == 0);
+    const double k = std::sqrt(-2 * std::log(r2) / r2);
+    saved = y * k;
+    have = true;
+    return x * k;
+  }
+};
+
+}  // namespace
+
 std::vector<float> speechLikeAudio(double seconds, uint32_t seed) {
   const double fs = 12000;
   const std::size_t n = static_cast<std::size_t>(seconds * fs);
   std::vector<double> x(n, 0.0);
   std::mt19937 rng(seed);
-  std::uniform_real_distribution<double> u(0.0, 1.0);
-  std::normal_distribution<double> g(0.0, 1.0);
+  SameUniform u;
+  SameNormal g;
   static const double kVowels[5][3] = {{730, 1090, 2440}, {270, 2290, 3010}, {300, 870, 2240}, {530, 1840, 2480}, {570, 840, 2410}};
   // Additive synthesis: every harmonic of the pitch, weighted by three
   // formant peaks that glide from one vowel to the next through each

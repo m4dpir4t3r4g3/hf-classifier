@@ -93,11 +93,21 @@ bool isVoice(const std::vector<float>& audio, double width, std::string* side = 
 }  // namespace
 
 TEST(voice_detector_speech_yes_noise_and_modems_no) {
-  std::string side;
-  // Speech-like audio, USB, at 20 and 10 dB.
-  CHECK(isVoice(withNoise(testing::speechLikeAudio(13, 1), 20, 2), 2400, &side));
-  CHECK(side == "USB");
-  CHECK(isVoice(withNoise(testing::speechLikeAudio(13, 3), 10, 4), 2400));
+  // Speech-like audio, USB, at 20 and 10 dB, over many draws of the noise: one
+  // draw decides nothing, and the same seed gives other noise with another
+  // standard library. 26 s are four of the detector's windows, of
+  // which it needs two. Measured over 400 draws: 96 % heard at 20 dB, all but
+  // one of them as USB, and 91 % at 10 dB.
+  const auto clear = testing::speechLikeAudio(26, 1), weak = testing::speechLikeAudio(26, 3);
+  int usb = 0, heard = 0;
+  for (unsigned k = 0; k < 20; ++k) {
+    std::string side;
+    usb += isVoice(withNoise(clear, 20, 2 + 1000 * k), 2400, &side) && side == "USB";
+    heard += isVoice(withNoise(weak, 10, 4 + 1000 * k), 2400);
+  }
+  std::printf("    of 20: %d heard as USB at 20 dB, %d heard at 10 dB\n", usb, heard);
+  CHECK(usb >= 16);
+  CHECK(heard >= 14);
   // Not voice.
   std::vector<float> silence(static_cast<std::size_t>(13 * kFs), 0.0f);
   silence[0] = 1.0f;  // (a level for the noise)
