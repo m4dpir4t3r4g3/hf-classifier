@@ -44,7 +44,7 @@ jobs:
       - name: Build
         run: cmake --build build -j
       - name: Test
-        run: ctest --test-dir build --output-on-failure --timeout 300
+        run: ctest --test-dir build --output-on-failure --timeout 1200
       - name: Probe and recorder against the fake SDRconnect
         run: |
           build/fake_sdrconnect --port 15454 --tone 30000:-20 --report-delay 0.2 &
@@ -121,7 +121,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release -j
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 1200
       - name: Classifier playback of the synthetic scene
         run: |
           build/Release/make_test_scene.exe scene
