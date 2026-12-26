@@ -203,9 +203,20 @@ TEST(app_transcribes_what_the_receiver_plays_on_request) {
     // turns the stream off again.
     touch(models / "ggml-small-q8_0.bin");
     ws.sendText("{\"cmd\":\"transcribe\",\"rx\":0,\"on\":\"1\"}");
-    CHECK(has(nextMessage(ws, "result", "\"cmd\":\"transcribe\""), "\"ok\":true"));
+    // The model may fail before the command is answered or after: the two
+    // messages come in either order.
+    std::string result, failed;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    WsMessage m;
+    while ((result.empty() || failed.empty()) && std::chrono::steady_clock::now() < end && ws.receive(m, nullptr)) {
+      if (m.binary) continue;
+      const std::string s = m.text();
+      if (has(s, "\"type\":\"result\"") && has(s, "\"cmd\":\"transcribe\"")) result = s;
+      if (has(s, "\"type\":\"transcription\"") && has(s, "error:model_failed") && has(s, "\"rx\":0")) failed = s;
+    }
+    CHECK(has(result, "\"ok\":true"));
+    CHECK(!failed.empty());
     CHECK(waitFor([&] { return fake.audioFramesSent() > 48000; }, 10000));
-    CHECK(has(nextMessage(ws, "transcription", "error:model_failed"), "\"rx\":0"));
     bool on = false;
     for (const auto& e : fake.receivedEvents()) on = on || e == "audio_stream_enable:=true@-";
     CHECK(on);

@@ -83,6 +83,7 @@ jobs:
           cmake --build tsan -j 4
           TSAN_OPTIONS=halt_on_error=1 tsan/hfc_tests
       - name: AddressSanitizer + UndefinedBehaviorSanitizer
+        if: ${{ !cancelled() }}  # also when ThreadSanitizer failed: one run shows both
         run: |
           cmake -S . -B asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" -DHFC_BUILD_TOOLS=OFF
           cmake --build asan -j 4
