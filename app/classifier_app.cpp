@@ -1697,14 +1697,19 @@ void ClassifierApp::onWaterfall(Receiver& r, const WaterfallRow& row) {
 std::string ClassifierApp::statusJson() const {
   std::string s = "{\"type\":\"status\",\"version\":" + jsonQuote(HFC_VERSION) + ",\"source\":" + jsonQuote(source_) +
                   ",\"dropped\":" + std::to_string(dropped_.load()) + ",\"session\":" + std::to_string(session_.load());
+  SettingsProvider settings;
   {
     std::lock_guard<std::mutex> l(sideMu_);
+    settings = settingsProvider_;
     s += ",\"mode\":" + jsonQuote(mode_) + ",\"source_state\":" + jsonQuote(sourceState_) +
          ",\"source_detail\":" + jsonQuote(sourceDetail_) + ",\"system_language\":" + jsonQuote(systemLanguage_) +
          ",\"log\":" + jsonQuote(cfg_.dbPath) + ",\"log_mb\":" + num(logUsedMb_.load(), 1) +
          ",\"diagnostics\":" + (diagnostics_ ? "true" : "false");
-    if (settingsProvider_) s += ",\"settings\":" + settingsProvider_();
   }
+  // Not under sideMu_: the provider takes the runner's lock, under which a
+  // change of the settings calls setLogRetention() and others that take
+  // sideMu_. The two at once would wait for each other for good.
+  if (settings) s += ",\"settings\":" + settings();
   s += ",\"receivers\":[";
   std::lock_guard<std::mutex> l(rxMu_);
   bool first = true;

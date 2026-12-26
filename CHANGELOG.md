@@ -31,6 +31,8 @@ Fixed
   newest 500 are. Now it says "the newest 500 of 1,840".
 - While a recording is played, the radio log's periods count from the
   recording's time, not the clock's.
+- The program could stop answering when settings were saved at the very moment
+  the connection to SDRconnect changed.
 
 ## 0.9.2 (2026-12-17): tenth preview release
 

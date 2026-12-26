@@ -174,14 +174,20 @@ jobs:
           # Running live (nothing answers), it is closed by the uninstaller,
           # run in place (_?=) so that it can be waited for.
           $p = Start-Process "$dir\HFClassifier.exe" -PassThru -ArgumentList "--no-headless", "--port", "1", "--http", "18073", "--no-open"
-          Start-Sleep 3
+          # Up to 30 s: it first looks for another one running, and Windows
+          # takes its time to say that nobody answers at a port.
+          $logs = "$env:LOCALAPPDATA\HF Classifier"
+          for ($i = 0; $i -lt 60 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Milliseconds 500
+            $prev = Get-Content "$logs\hf_classifier.previous.log" -Raw -ErrorAction SilentlyContinue
+            $cur = Get-Content "$logs\hf_classifier.log" -Raw -ErrorAction SilentlyContinue
+            if ($prev -match "playback done" -and $cur -match "SDRconnect") { break }
+          }
           if ($p.HasExited) { throw "HFClassifier.exe stopped: $($p.ExitCode)" }
           # The playback run's log is kept as the previous one.
-          $prev = Get-Content "$env:LOCALAPPDATA\HF Classifier\hf_classifier.previous.log" -Raw
           if ($prev -notmatch "playback done") { throw "hf_classifier.previous.log: not the playback run's" }
           # Its log file has its messages while it runs (a user's report, and
           # this check before, found it empty).
-          $cur = Get-Content "$env:LOCALAPPDATA\HF Classifier\hf_classifier.log" -Raw
           if (-not $cur -or $cur -notmatch "SDRconnect") { throw "hf_classifier.log is empty while HFClassifier.exe runs" }
           # Asked for a report, the running program makes it (nothing answers
           # at port 1, so it says why it measured nothing).
