@@ -42,7 +42,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build -j
+        run: cmake --build build -j 4
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 1200
       - name: Probe and recorder against the fake SDRconnect
@@ -80,12 +80,12 @@ jobs:
       - name: ThreadSanitizer
         run: |
           cmake -S . -B tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -g" -DHFC_BUILD_TOOLS=OFF
-          cmake --build tsan -j
+          cmake --build tsan -j 4
           TSAN_OPTIONS=halt_on_error=1 tsan/hfc_tests
       - name: AddressSanitizer + UndefinedBehaviorSanitizer
         run: |
           cmake -S . -B asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" -DHFC_BUILD_TOOLS=OFF
-          cmake --build asan -j
+          cmake --build asan -j 4
           UBSAN_OPTIONS=halt_on_error=1 asan/hfc_tests
 
   windows:
