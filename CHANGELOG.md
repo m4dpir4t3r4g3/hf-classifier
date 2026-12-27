@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.9.4 (not released yet): twelfth preview release
+## 0.9.4 (2026-12-27): twelfth preview release
 
 Fixed
 - **The decoders' sentences are in Bulgarian in the Bulgarian window.** What
