@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -114,8 +115,9 @@ void feedScene(ClassifierApp& app, const std::vector<int16_t>& iq, double rate, 
   }
 }
 
+// (A name of its own for each process: tests run side by side.)
 fs::path freshFolder(const char* name) {
-  const fs::path dir = fs::temp_directory_path() / (std::string(name) + std::to_string(std::rand()));
+  const fs::path dir = fs::temp_directory_path() / (std::string(name) + std::to_string(std::random_device{}()));
   fs::remove_all(dir);
   fs::create_directories(dir);
   return dir;

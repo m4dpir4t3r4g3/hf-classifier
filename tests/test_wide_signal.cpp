@@ -16,6 +16,7 @@
 #include "hfc/pipeline.hpp"
 #include "hfc/serial_modem.hpp"
 #include "hfc/wide_signal.hpp"
+#include "demo_scene.hpp"
 #include "iq_scene.hpp"
 #include "morse/synth.hpp"
 #include "navtex/ale_pdu.hpp"
@@ -322,6 +323,26 @@ TEST(wide_finder_takes_nothing_else_for_a_wide_signal) {
     sc.addUsbAudio(a, kAudio, -12000, 0, 0.2);
     const Looked r = look(sc, 4e6);
     for (const WideSignal& s : r.seen) CHECK(s.kind == WideSignal::Kind::Unknown);
+  }
+  {
+    // A DSC call's 100 Bd beside a radiofax's start tone (300 Hz) and phasing
+    // lines, 4.5 kHz apart as in the demo: both come back after 10 ms, but
+    // each at a time of its own. The demo's part, begun at several moments.
+    const auto part = testing::demoScene()[1];
+    for (const int from : {0, 8562, 17125, 25687, 34250, 42812}) {
+      Channelizer ch(part.sampleRate);
+      WideSignalFinder f(part.sampleRate, ch.fftSize());
+      f.setCentre(part.centreHz);
+      int radars = 0;
+      ch.setBlockCallback([&](const cfloat* x, std::size_t, uint64_t block, uint64_t at) {
+        if (!f.addBlock(x, block, kT0 + static_cast<double>(at) / part.sampleRate)) return;
+        for (const WideSignal& s : f.signals()) radars += s.kind == WideSignal::Kind::Radar;
+      });
+      const std::size_t end = static_cast<std::size_t>(from) + 15 * 62500;
+      for (std::size_t i = static_cast<std::size_t>(from); i < end; i += 8192)
+        ch.process(part.iq.data() + 2 * i, std::min<std::size_t>(8192, end - i));
+      CHECK(radars == 0);
+    }
   }
   {
     testing::IqScene sc(250000, 8);

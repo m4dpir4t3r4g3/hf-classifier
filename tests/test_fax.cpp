@@ -164,6 +164,20 @@ TEST(fax_is_not_seen_in_other_signals) {
     const Got g = decode(noisy(fsk, 20), 12000, 1900);
     CHECK(!g.recognised && g.pictures.empty());
   }
+  // Black and white in a rhythm of 14 periods to a line of 90 a minute (a
+  // modem's, 2026-11-17), its pulses a little irregular.
+  for (const int periods : {14, 6}) {
+    std::vector<float> beat;
+    double ph = 0;
+    for (int n = 0; n < 45 * 3 * periods / 2; ++n) {
+      const int length = 8000 / periods, on = length * 2 / 5 + static_cast<int>(rng() % static_cast<unsigned>(length / 8));
+      for (int i = 0; i < length; ++i) {
+        ph += 2 * 3.14159265358979 * (i < on ? 2150.0 : 1650.0) / 12000.0;
+        beat.push_back(static_cast<float>(0.5 * std::sin(ph)));
+      }
+    }
+    CHECK(!decode(noisy(beat, 20), 12000, 1900).recognised);
+  }
   std::vector<float> tone(12000 * 40);
   for (std::size_t i = 0; i < tone.size(); ++i) tone[i] = static_cast<float>(0.5 * std::sin(2 * 3.14159265358979 * 1900.0 * i / 12000.0));
   CHECK(!decode(noisy(tone, 20), 12000, 1900).recognised);

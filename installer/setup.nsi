@@ -8,7 +8,7 @@
 ; offers its download page if not. The log and settings, in each user's
 ; %LOCALAPPDATA%\HF Classifier, are kept when uninstalling.
 ;
-;   makensis -DVERSION=0.9.3 -DBINDIR=<folder> -DREADME=<README.md> [-DOUTFILE=...] setup.nsi
+;   makensis -DVERSION=0.9.4 -DBINDIR=<folder> -DREADME=<README.md> [-DOUTFILE=...] setup.nsi
 ;
 ; Give BINDIR and README as absolute paths: makensis works in this
 ; script's folder. BINDIR holds HFClassifier.exe, hf_classifier.exe, sdrc_probe.exe and

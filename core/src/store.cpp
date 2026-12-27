@@ -125,8 +125,29 @@ void smallLetters(sqlite3_context* out, int, sqlite3_value** in) {
   sqlite3_result_text(out, s.c_str(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
 }
 
+// Whether the first text holds one of the second's lines, in small letters all.
+void holdsLine(sqlite3_context* out, int, sqlite3_value** in) {
+  const unsigned char *t = sqlite3_value_text(in[0]), *l = sqlite3_value_text(in[1]);
+  const std::string text = inSmallLetters(t ? reinterpret_cast<const char*>(t) : ""), lines = l ? reinterpret_cast<const char*>(l) : "";
+  bool found = false;
+  for (std::size_t at = 0; at < lines.size() && !found;) {
+    const std::size_t end = std::min(lines.find('\n', at), lines.size());
+    found = end > at && text.find(lines.substr(at, end - at)) != std::string::npos;
+    at = end + 1;
+  }
+  sqlite3_result_int(out, found ? 1 : 0);
+}
+// The condition for Query::text and also, on the decodes table `d` ("d." or "").
+std::string textFound(const Query& q, const std::string& d) {
+  const std::string found = "instr(small_letters(" + d + "text), ?6) > 0";
+  if (q.also.empty()) return found;
+  return "(" + found + " OR (" + d + "decoder NOT IN ('CW','NAVTEX','SITOR-B','FT8','FT4','WSPR','Transcript') AND " + d + "decoder NOT LIKE 'RTTY%' AND " +
+         d + "decoder NOT LIKE '%PSK%' AND holds_line(" + d + "text, ?20)))";
+}
+
 // What a query selects of the emissions and of the decodes; its values go in
-// by number (bindSelection), ?7 and from ?9 on left to the statement.
+// by number (bindSelection: up to ?8 and ?20), ?7 and ?9 to ?19 left to the
+// statement.
 std::string selectedEmissions(const Query& q) {
   const std::string decoded = "EXISTS (SELECT 1 FROM decodes d WHERE d.session_id = e.session_id AND d.rx = e.rx AND d.emission_id = e.emission_id";
   // (Those of a wide band are looked up by time: by frequency, as SQLite would
@@ -135,7 +156,7 @@ std::string selectedEmissions(const Query& q) {
   std::string sql = " FROM emissions e WHERE end_utc >= ?1 AND start_utc <= ?2 AND " + hz + " >= ?3 AND " + hz + " <= ?4";
   if (q.label == "-") sql += " AND label = ''";
   else if (!q.label.empty()) sql += " AND label = ?5";
-  if (!q.text.empty()) sql += " AND " + decoded + " AND instr(small_letters(d.text), ?6) > 0)";
+  if (!q.text.empty()) sql += " AND " + decoded + " AND " + textFound(q, "d.") + ")";
   if (q.session) sql += " AND session_id = ?8";
   if (q.forLog)
     sql += " AND label NOT IN ('Interference','FT8','FT4','WSPR','TIME','Radar') AND (label <> '' OR features LIKE '%\"modulation\":\"FSK\"%')";
@@ -146,7 +167,7 @@ std::string selectedEmissions(const Query& q) {
 std::string selectedDecodes(const Query& q) {
   std::string sql = " FROM decodes WHERE utc >= ?1 AND utc <= ?2 AND freq_hz >= ?3 AND freq_hz <= ?4";
   if (!q.label.empty() && q.label != "-") sql += " AND decoder = ?5";
-  if (!q.text.empty()) sql += " AND instr(small_letters(text), ?6) > 0";
+  if (!q.text.empty()) sql += " AND " + textFound(q, "");
   if (q.session) sql += " AND session_id = ?8";
   if (q.loose) sql += " AND emission_id = 0";
   return sql;
@@ -158,6 +179,7 @@ void bindSelection(sqlite3_stmt* s, const Query& q) {
   sqlite3_bind_double(s, 4, q.maxHz);
   if (!q.label.empty() && q.label != "-") sqlite3_bind_text(s, 5, q.label.c_str(), -1, SQLITE_TRANSIENT);
   if (!q.text.empty()) sqlite3_bind_text(s, 6, inSmallLetters(q.text).c_str(), -1, SQLITE_TRANSIENT);
+  if (!q.text.empty() && !q.also.empty()) sqlite3_bind_text(s, 20, inSmallLetters(q.also).c_str(), -1, SQLITE_TRANSIENT);
   if (q.session) sqlite3_bind_int64(s, 8, q.session);
 }
 
@@ -196,6 +218,7 @@ bool Store::open(const std::string& path, std::string* error) {
   }
   sqlite3_busy_timeout(db_, 2000);
   sqlite3_create_function(db_, "small_letters", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr, smallLetters, nullptr, nullptr);
+  sqlite3_create_function(db_, "holds_line", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr, holdsLine, nullptr, nullptr);
   int version = 0;
   bool haveEmissions = false;
   {

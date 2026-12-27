@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 0.9.4 (not released yet): twelfth preview release
+
+Fixed
+- **The decoders' sentences are in Bulgarian in the Bulgarian window.** What
+  the program itself says of a signal (that a STANAG 4285 was recognised and
+  by what, a telegraph's rate and shift, a radar's sweeps, what a DSC call,
+  an HFDL message or an ALE command means) was in English in the emissions
+  table, the decoded text, the frequency history, the radio log and the Excel
+  files. So were some kinds' names (Voice, Radar, Interference) and the
+  recording tasks' titles. What a station sent stays as it was received, and
+  so do the names of systems and stations.
+- The log keeps these sentences in English, so what was logged before is in
+  Bulgarian too, and in English again when the language is changed. The
+  search finds them by the words of either language. The emissions' CSV and
+  JSON, for other programs, stay in English.
+- **A radiofax is no longer taken for a voice as well.** Its lines come back
+  as a voice's harmonics do, and its decoder can name it only half a minute
+  after it began. Now no voice is looked for there from the start tone on,
+  and one found earlier is dropped when the fax or an SSTV picture is
+  recognised.
+- **Two narrow signals side by side are no longer taken for a radar** when
+  they come back after the same time by chance, as a DSC call beside a
+  radiofax's start tone did in the demo.
+- **SSTV pictures are no longer missed when their header is.** The header
+  begins as a single tone, and the decoder that started once the picture
+  made the signal wide often heard only its end: two of three Robot 36
+  pictures were lost. It now hears the signal from its start.
+- A modem whose rhythm fits a radiofax's line rate by chance is no longer
+  taken for one.
+- Help says what green means: the kind of signal was recognised. Text comes
+  with most kinds, but of some (F1B, 4:3 code, STANAG 4285, radar, voice)
+  only the kind is known.
+- *Processing* says why a line of local interference is no longer processed.
+  It showed an internal name instead.
+
 ## 0.9.3 (2026-12-17): eleventh preview release
 
 New

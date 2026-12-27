@@ -76,6 +76,10 @@ struct Query {
   double minHz = 0, maxHz = 1e300;
   std::string label;   // exact decoder name; "-" = undecoded only; "" = any
   std::string text;    // decodes containing this text, in capitals or not
+  // ... or, where the program itself worded it (not what a station sent), one
+  // of these, a line each: the English for what is looked for in the window's
+  // language.
+  std::string also;
   int64_t session = 0; // one session only (0: all)
   int limit = 1000;
   bool decodedOnly = false;  // emissions(): only those with a decode

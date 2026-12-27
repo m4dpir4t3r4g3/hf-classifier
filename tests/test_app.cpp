@@ -9,6 +9,7 @@
 #include <functional>
 #include <iterator>
 #include <set>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -527,7 +528,7 @@ TEST(vfo_puts_the_emission_in_the_middle_of_the_passband) {
 // Frequency databases for the UI, recording tasks, and recording from the UI.
 TEST(app_serves_markers_tasks_and_records) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("hfc_rec_test_" + std::to_string(std::rand()));
+  const fs::path dir = fs::temp_directory_path() / ("hfc_rec_test_" + std::to_string(std::random_device{}()));
   fs::remove_all(dir);
   ClassifierApp app;
   ClassifierApp::Config cfg;
@@ -646,7 +647,7 @@ TEST(app_serves_markers_tasks_and_records) {
 // the sites), and the user's own markers.
 TEST(app_downloads_lists_and_keeps_my_markers) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("hfc_dl_test_" + std::to_string(std::rand()));
+  const fs::path dir = fs::temp_directory_path() / ("hfc_dl_test_" + std::to_string(std::random_device{}()));
   fs::remove_all(dir);
   // The stand-in sites: a KiwiSDR-style label list, its categories, an
   // EiBi-style schedule that only exists for the previous season, and an

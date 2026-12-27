@@ -50,6 +50,8 @@ Query queryOf(const HttpRequest& r) {
   if (it != r.query.end()) q.label = it->second;
   it = r.query.find("text");
   if (it != r.query.end()) q.text = it->second;
+  it = r.query.find("also");
+  if (it != r.query.end()) q.also = it->second;
   q.decodedOnly = param(r, "decoded", 0) > 0;
   q.limit = static_cast<int>(std::clamp(param(r, "limit", 1000), 1.0, 100000.0));
   return q;

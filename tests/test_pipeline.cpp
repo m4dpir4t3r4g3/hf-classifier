@@ -1025,6 +1025,27 @@ TEST(pipeline_recognises_the_t600_code) {
   CHECK(textOf(r, "4:3 code", centre - 12000, 300).empty());
 }
 
+TEST(sstv_header_is_heard_whenever_it_comes) {
+  // The header that names the mode is a single tone for its first 0.6 s: the
+  // session begins as a narrow one, and starts over when the picture makes
+  // the emission wide. Robot 36 is named by its header only, whatever moment
+  // of the detector's frame (128 ms) it falls on.
+  const auto part = testing::demoScene()[0];
+  for (const std::size_t from : {std::size_t{0}, std::size_t{2604}, std::size_t{5208}}) {
+    Pipeline p(Pipeline::Config{});
+    int named = 0;
+    p.setDecodeCallback([&](const DecodeEvent& d) { named += d.decoder == "SSTV" && d.text.find("Robot 36 (from its header)") != std::string::npos; });
+    p.configure(part.sampleRate, part.centreHz, kT0);
+    const std::size_t block = 3125, end = from + 8 * 62500;
+    for (std::size_t i = from; i < end; i += block) {
+      p.process(part.iq.data() + 2 * i, std::min(block, end - i), kT0 + static_cast<double>(i - from) / part.sampleRate);
+      p.poll();
+    }
+    p.flush();
+    CHECK(named == 1);
+  }
+}
+
 TEST(demo_band_is_found_and_decoded) {
   // The demo's two parts through the pipeline: every decoded mode decodes,
   // and the signals built like military systems are recognised or measured.

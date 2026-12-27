@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(sdrconnect_classifier VERSION 0.9.3 LANGUAGES C CXX)
+project(sdrconnect_classifier VERSION 0.9.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -329,5 +329,7 @@ if(HFC_BUILD_TESTS)
   find_program(HFC_NODE node)
   if(HFC_NODE)
     add_test(NAME workbook COMMAND ${HFC_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workbook.mjs)
+    # So are the decoders' sentences put in Bulgarian.
+    add_test(NAME said COMMAND ${HFC_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_said.mjs)
   endif()
 endif()

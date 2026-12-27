@@ -421,6 +421,8 @@ struct Candidate {
   virtual void flush() = 0;
   // Whether the keying it hears has the timing of Morse (CW only).
   virtual bool keyingLooksLikeMorse() const { return false; }
+  // Whether a picture is being received, or about to be (fax and SSTV only).
+  virtual bool receivesPicture() const { return false; }
   // Its decoder has evidence enough of its own that this is its mode; or that
   // it is not, whatever the text looks like.
   virtual bool vouched() const { return false; }
@@ -908,6 +910,7 @@ class FaxCandidate : public Candidate {
   void flush() override {
     if (auto im = dec_.finish()) picture(im);
   }
+  bool receivesPicture() const override { return dec_.started(); }
 
  private:
   void picture(const std::shared_ptr<FaxImage>& im) {
@@ -946,6 +949,7 @@ class SstvCandidate : public Candidate {
   void flush() override {
     if (auto im = dec_.finish()) picture(im);
   }
+  bool receivesPicture() const override { return !named_.empty(); }
 
  private:
   void picture(const std::shared_ptr<FaxImage>& im) {
@@ -1932,9 +1936,11 @@ void DecoderHost::startSession(const Emission& e) {
   // the replay arrives through channelSamples).
   // (A telegraph's, begun over on its middle, from as far back as is kept; an
   // ALE session too: a call may be three seconds long, and was seen as one of
-  // its tones first. Not a known modem's: what was there before it only
-  // confuses the recogniser of its probes.)
-  ch_.replay(channel, e.overlaid || isTelegraph(e) || isAleCall(e) || (sessions_.at(channel)->ale && !e.wide.id) ? std::clamp(nowUtc_ - e.startUtc + 0.3, kPreRollSeconds, kOverlaidPreRollSeconds) : kPreRollSeconds);
+  // its tones first; one with an SSTV decoder too: a picture's header is one
+  // tone, and names the mode. Not a known modem's: what was there before it
+  // only confuses the recogniser of its probes.)
+  const bool sstv = std::find(names.begin(), names.end(), "SSTV") != names.end();
+  ch_.replay(channel, e.overlaid || isTelegraph(e) || isAleCall(e) || ((sessions_.at(channel)->ale || sstv) && !e.wide.id) ? std::clamp(nowUtc_ - e.startUtc + 0.3, kPreRollSeconds, kOverlaidPreRollSeconds) : kPreRollSeconds);
 }
 
 // Publishes the winner's text: everything when `all`, else complete lines,
@@ -2233,6 +2239,7 @@ void DecoderHost::runPending() {
     tlJob = nullptr;
   });
   noteTelegraphs();
+  notePictures();
   inside_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   for (JobOutput& o : out) {
     for (const auto& [k, v] : o.busy) busy_[k] += v;
@@ -2997,7 +3004,8 @@ void DecoderHost::emissionUpdated(const Emission& e) {
     // Grown beyond what the session's channel passes (it began as a
     // narrow one: the header tone of an SSTV picture, a fax's white), with
     // decoders wanted that are not in it: start over on the whole of it.
-    // (The new session hears the 0.75 s before now again.)
+    // (The new session hears the 0.75 s before now again; with an SSTV
+    // decoder, the emission from its start.)
     if (!s.ale && occ + 200.0 > s.width) {
       bool missing = false;
       for (const auto& n : want) missing = missing || std::find(s.plan.begin(), s.plan.end(), n) == s.plan.end();
@@ -3116,6 +3124,13 @@ std::vector<WideSignal> DecoderHost::telegraphs() const {
   std::vector<WideSignal> out;
   for (const KnownTelegraph& t : telegraphs_) out.push_back(t.signal);
   return out;
+}
+
+void DecoderHost::notePictures() {
+  pictures_.clear();
+  for (const auto& [id, s] : sessions_)
+    if (std::any_of(s->candidates.begin(), s->candidates.end(), [](const auto& c) { return c->receivesPicture(); }))
+      pictures_.emplace_back(s->channelHz - 1200.0, s->channelHz + 1200.0);
 }
 
 void DecoderHost::noteTelegraphs() {

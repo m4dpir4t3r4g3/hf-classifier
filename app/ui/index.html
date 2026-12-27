@@ -852,6 +852,7 @@ const T = {
     dProcFor: (a, p) => `от ${a} · ${p} % от едно ядро`,
     dProcLeft_g: "Оставен: никой декодер не даде резултат за зададеното време (Настройки → Обработка).",
     dProcLeft_i: "Спрян от вас: не се обработва повече.", dProcLeft_m: "Измерен; няма декодер за него.",
+    dProcLeft_x: "Смущение наблизо: линия от поредица на равни разстояния. Не се обработва повече.",
     dProcNone: "Не се обработва (много сигнали наведнъж, твърде слаб или извън обхвата на декодерите).",
     stopDecoding: "Спри обработката", r_stopped: "Обработката на сигнала е спряна.",
     sProcessing: "Обработка",
@@ -1065,9 +1066,9 @@ const T = {
       <li>Тази програма се свързва сама. Ако SDRconnect не работи, тя може да го стартира без прозорец (Настройки).</li>
       <li>Щракнете върху излъчване, за да видите подробностите и да го чуете в SDRconnect.</li></ul>
       <h3>Цветове</h3>
-      <ul><li><span class="swatch dec"></span> Зелено — декодирано: декодер е разпознал вида и е получил текст. FT8, FT4, NAVTEX и ALE имат и проверка за грешки; при CW, RTTY и PSK текстът може да съдържа грешки.</li>
+      <ul><li><span class="swatch dec"></span> Зелено — декодирано: видът на сигнала е разпознат. Повечето видове дават и текст или картина, но при някои се познава само видът, например „F1B“, „Код 4:3“, STANAG 4285, „Радар“ и „Говор“; дали има прочетен текст, вижте в „Декодиран текст“. FT8, FT4, NAVTEX и ALE имат и проверка за грешки; при CW, RTTY и PSK текстът може да съдържа грешки.</li>
       <li><span class="swatch und"></span> Оранжево — неразпознато: излъчването е засечено и измерено, но не е декодирано. За него таблицата показва измереното от сигнала („≈ 2-FSK, отместване 850 Hz, 75 бода“): вид модулация, брой тонове и разстояние между тях, скорост и, ако сигналът се повтаря, периодът му (рамката на модема). Това не е разпознаване — много системи използват един и същ вид модулация. В подробностите са изброени видовете от каталога, съвместими с измереното (с източника на параметрите им).</li>
-      <li>Radar, DRM и Wideband data са сигнали, много по-широки от една станция (8 до 40 kHz): задхоризонтни радари, които повтарят едно и също от 10 до 100 пъти в секунда, цифрови радиостанции и широколентови модеми. Всеки се показва като едно излъчване, а станциите върху него — отделно.</li>
+      <li>„Радар“, „DRM“ и „Широколентов модем“ са сигнали, много по-широки от една станция (8 до 40 kHz): задхоризонтни радари, които повтарят едно и също от 10 до 100 пъти в секунда, цифрови радиостанции и широколентови модеми. Всеки се показва като едно излъчване, а станциите върху него — отделно.</li>
       <li>Водопадът: по-светлото е по-силно; най-новото е най-отгоре.</li>
       <li>Списъци с честоти: сложете файлове с известни честоти (текст, CSV, dx.json от KiwiSDR, отметки от OpenWebRX) в подпапка frequencies на папката с данни и рестартирайте. Излъчванията на такава честота показват записаното за нея; то е указание, не разпознаване.</li></ul>
       <h3>Вид на прозореца</h3>
@@ -1193,6 +1194,7 @@ const T = {
     dProcFor: (a, p) => `for ${a} · ${p} % of one core`,
     dProcLeft_g: "Given up: no decoder gave a result within the set time (Settings → Processing).",
     dProcLeft_i: "Stopped by you: no longer processed.", dProcLeft_m: "Measured; no decoder fits it.",
+    dProcLeft_x: "Local interference: a line of an evenly spaced comb. No longer processed.",
     dProcNone: "Not processed (too many signals at once, too weak, or outside every decoder's range).",
     stopDecoding: "Stop processing it", r_stopped: "Processing of the signal stopped.",
     sProcessing: "Processing",
@@ -1403,7 +1405,7 @@ const T = {
       <li>This program connects by itself. If SDRconnect is not running, it can start it without a window (Settings).</li>
       <li>Click an emission to see its details and hear it in SDRconnect.</li></ul>
       <h3>Colours</h3>
-      <ul><li><span class="swatch dec"></span> Green: decoded, a decoder recognised the mode and got text. FT8, FT4, NAVTEX and ALE also check for errors; CW, RTTY and PSK text can contain errors.</li>
+      <ul><li><span class="swatch dec"></span> Green: decoded, the kind of signal was recognised. Most kinds also give text or a picture, but of some only the kind is known, for example F1B, 4:3 code, STANAG 4285, Radar and Voice; whether text was read, see under "Decoded text". FT8, FT4, NAVTEX and ALE also check for errors; CW, RTTY and PSK text can contain errors.</li>
       <li><span class="swatch und"></span> Orange: unrecognised, the emission was detected and measured but not decoded. For these the table shows what was measured from the signal ("≈ 2-FSK, shift 850 Hz, 75 Bd"): the kind of modulation, the number of tones and their spacing, the symbol rate and, when the signal repeats itself, its period (a modem's frame). That is not an identification: many systems use the same kind of modulation. The details list the catalogue modes consistent with what was measured (with where their parameters come from).</li>
       <li>Radar, DRM and Wideband data are signals far wider than a station (8 to 40 kHz): over-the-horizon radars, which send the same thing 10 to 100 times a second, digital broadcasts and wideband modems. Each is shown as one emission, and the stations on top of it by themselves.</li>
       <li>Waterfall: brighter is stronger; the newest is at the top.</li>
@@ -1770,7 +1772,7 @@ function drawLane(r) {
     b.style.left = left + "%";
     b.style.width = width + "%";
     // Text inside the bar when it fits, else beside it.
-    const text = e.label || fmtKhz(e.centre);
+    const text = kindName(e.label) || fmtKhz(e.centre);
     const textPx = text.length * 7 + 10;
     const barPx = W * width / 100, barLeftPx = W * left / 100;
     if (barPx >= textPx) {
@@ -1787,7 +1789,7 @@ function drawLane(r) {
         textEnd = at + textPx;
       }
     }
-    b.title = `${fmtKhz(e.centre)} kHz · ${fmtInt(e.hi - e.lo)} Hz · ${fmtNum(e.snr, 1)} dB${e.label ? " · " + e.label : ""}`;
+    b.title = `${fmtKhz(e.centre)} kHz · ${fmtInt(e.hi - e.lo)} Hz · ${fmtNum(e.snr, 1)} dB${e.label ? " · " + kindName(e.label) : ""}`;
     b.onclick = () => select(k);
     r.lane.appendChild(b);
   }
@@ -1895,8 +1897,8 @@ function drawWindows(r) {
     el.className = "win lock";
     el.style.left = (100 * a) + "%"; el.style.width = (100 * (z - a)) + "%";
     const b = document.createElement("button");
-    b.textContent = "🔒︎ " + (k.label || k.decoder);
-    b.title = `${fmtKhz(k.hz)} kHz · ${k.decoder}${k.label ? " · " + k.label : ""}`;
+    b.textContent = "🔒︎ " + (k.label || kindName(k.decoder));
+    b.title = `${fmtKhz(k.hz)} kHz · ${kindName(k.decoder)}${k.label ? " · " + k.label : ""}`;
     b.onclick = (ev) => { ev.stopPropagation(); openLock(k); };
     el.appendChild(b);
     r.wins.appendChild(el);
@@ -1906,7 +1908,7 @@ function decoderOptions(sel, current, first) {
   const names = [...state.decoderNames];
   if (current && !names.includes(current) && current !== "none" && current !== "rtty") names.push(current);
   sel.innerHTML = first.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("") +
-    names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    names.map((n) => `<option value="${esc(n)}">${esc(kindName(n))}</option>`).join("");
   sel.value = current || first[0][0];
 }
 let winEditing = null, winSaving = null;
@@ -2036,20 +2038,20 @@ function renderLockHead(b) {
   const status = st && st.state === "locked" ? `<span class="onair"></span>${esc(t("lockOnAir"))}`
     : !st && Object.keys(state.usage).length ? esc(t("lockOut"))
     : b.lastUtc ? esc(t("lockLast", fmtDateTime(b.lastUtc))) : esc(t("lockNever"));
-  const html = `<span class="f">🔒︎ ${fmtKhz(k.hz)} kHz</span><span class="tag">${esc(k.decoder)}</span>` +
+  const html = `<span class="f">🔒︎ ${fmtKhz(k.hz)} kHz</span><span class="tag">${esc(kindName(k.decoder))}</span>` +
     (k.label ? `<b>${esc(k.label)}</b>` : "") +
     (k.decoder === "CW" && k.cw_wpm > 0 ? `<span class="muted">${esc(t("lockWpm", fmtNum(k.cw_wpm, 0)))}</span>` : "") +
     `<span class="muted">±${fmtInt(lockBand(k) / 2)} Hz</span><span class="muted">${status}</span><span class="spacer"></span>` +
     `<button type="button" data-a="listen">${esc(t("listen"))}</button>` +
     `<button type="button" data-a="centre" title="${esc(t("lockCentreTip"))}">${esc(t("lockCentre"))}</button><button type="button" data-a="hist">${esc(t("histBtn"))}</button>` +
     `<button type="button" data-a="edit">${esc(t("myEdit"))}</button>` +
-    (beside ? `<button type="button" class="beside" data-a="beside" data-hz="${Math.round(beside.centre)}" title="${esc(t("lockBesideTip"))}">⚠︎ ${esc(t("lockBeside", beside.label, fmtKhz(beside.centre), (beside.centre > k.hz ? "+" : "−") + fmtInt(Math.abs(beside.centre - k.hz))))}</button>` : "");
+    (beside ? `<button type="button" class="beside" data-a="beside" data-hz="${Math.round(beside.centre)}" title="${esc(t("lockBesideTip"))}">⚠︎ ${esc(t("lockBeside", kindName(beside.label), fmtKhz(beside.centre), (beside.centre > k.hz ? "+" : "−") + fmtInt(Math.abs(beside.centre - k.hz))))}</button>` : "");
   if (b.headHtml === html) return;
   b.headHtml = html;
   b.head.innerHTML = html;
   b.head.querySelector('[data-a="listen"]').onclick = () => listenLock(b.lock);
   b.head.querySelector('[data-a="centre"]').onclick = () => centreLock(b.lock);
-  b.head.querySelector('[data-a="hist"]').onclick = () => openHistory(b.lock.hz, b.lock.label || b.lock.decoder, Math.max(50, lockBand(b.lock) / 2));
+  b.head.querySelector('[data-a="hist"]').onclick = () => openHistory(b.lock.hz, b.lock.label || kindName(b.lock.decoder), Math.max(50, lockBand(b.lock) / 2));
   b.head.querySelector('[data-a="edit"]').onclick = () => openLock(b.lock);
   const there = b.head.querySelector('[data-a="beside"]');
   if (there) there.onclick = () => { openLock(b.lock); $("lockForm").khz.value = (Number(there.dataset.hz) / 1000).toFixed(3); };
@@ -2125,7 +2127,7 @@ function appendLockText(b, it) {
     b.para.appendChild(document.createTextNode(" "));
   }
   const span = document.createElement("span");
-  span.innerHTML = textHtml(it.text);
+  span.innerHTML = textHtml(it.text, b.lock.decoder);
   b.para.appendChild(span);
   b.lastUtc = Math.max(b.lastUtc, it.utc);
   // (So much is shown at most; the log, and History, have all of it.)
@@ -2146,7 +2148,7 @@ function openLock(k, defaults) {
   $("lockTitle").textContent = t(k ? "lockTitleEdit" : "lockTitleNew");
   f.khz.value = v.hz ? (v.hz / 1000).toFixed(3) : "";
   const names = state.lockDecoders.map((d) => d.name), cur = v.decoder || "CW";
-  f.decoder.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("") + `<option value="rtty">${esc(t("winRttyOther"))}</option>`;
+  f.decoder.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(kindName(n))}</option>`).join("") + `<option value="rtty">${esc(t("winRttyOther"))}</option>`;
   const other = cur.startsWith("RTTY ") && !names.includes(cur);
   f.decoder.value = other ? "rtty" : names.includes(cur) ? cur : "CW";
   const parts = other ? cur.slice(5).split("/") : ["50", "85"];
@@ -2442,7 +2444,7 @@ function rlogShown() {
     if (!e && !a.understood && !$("rlogUnclear").checked) return false;
     if (!e && !$("rlogHam").checked && HAM_KHZ.some(([lo, hi]) => khz >= lo && khz <= hi)) return false;
     if (!words.length) return true;
-    const all = [khz.toFixed(3), a.decoder, a.text, a.messages, ...RLOG_FIELDS.map((k) => rlogValue(x, k).text)].join(" ").toUpperCase();
+    const all = [khz.toFixed(3), a.decoder, kindName(a.decoder), a.text, said(a.text, a.decoder), a.messages, ...RLOG_FIELDS.map((k) => rlogValue(x, k).text)].join(" ").toUpperCase();
     return words.every((w) => all.includes(w));
   });
 }
@@ -2459,7 +2461,7 @@ function renderRlog() {
     const a = x.auto;
     return `<tr data-i="${i}" tabindex="0"><td class="nw">${x.edit && x.edit.checked ? "✓ " : ""}${esc(rlogSpan(a))}</td><td class="nw"><b>${esc(fmtKhz(a.hz))}</b></td>` +
       ["modulation", "exchange", "traffic", "count", "main", "correspondents", "affiliation", "purpose"].map((k) => cell(x, k)).join("") +
-      `<td><div class="rtext">${x.edit && x.edit.note ? `<span class="mine">${esc(x.edit.note)}</span> ` : ""}${esc(a.text)}</div></td></tr>`;
+      `<td><div class="rtext">${x.edit && x.edit.note ? `<span class="mine">${esc(x.edit.note)}</span> ` : ""}${esc(said(a.text, a.decoder))}</div></td></tr>`;
   }).join("");
   $("rlogBody").querySelectorAll("tr").forEach((tr) => {
     tr.onclick = () => openRlogEntry(rows[Number(tr.dataset.i)]);
@@ -2552,7 +2554,7 @@ function rlogCsv() {
   const lines = rlogShown().slice().reverse().map((x) => {
     const a = x.auto, s = rlogUtc(a.start), e = rlogUtc(a.end);
     return [s.slice(0, 10), s.slice(11, 19), e.slice(11, 19), lang === "bg" ? (a.hz / 1000).toFixed(3).replace(".", ",") : (a.hz / 1000).toFixed(3),
-      ...RLOG_FIELDS.map((k) => rlogValue(x, k).text), a.messages, x.edit && x.edit.checked ? "✓" : "", a.text].map(q).join(sep);
+      ...RLOG_FIELDS.map((k) => rlogValue(x, k).text), a.messages, x.edit && x.edit.checked ? "✓" : "", said(a.text, a.decoder)].map(q).join(sep);
   });
   saveFile(new Blob(["\ufeff" + [heads.map(q).join(sep), ...lines].join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }), "radio_log", "csv");
 }
@@ -2568,9 +2570,9 @@ function logCell(x, k) {
   const v = rlogValue(x, k);
   return { v: k === "count" && /^\d{1,9}$/.test(v.text) ? Number(v.text) : v.text, look: v.mine ? "mine" : "" };
 }
-function receivedCell(text, detail) {
-  const s = text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
-  return s ? { v: s } : { v: detail ? t("rxDetail", detail) : "", look: "faint" };
+function receivedCell(text, detail, decoder) {
+  const s = said(text, decoder).split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+  return s ? { v: s } : { v: detail ? t("rxDetail", lang === "bg" ? saidIn(detail) : detail) : "", look: "faint" };
 }
 // The rows shown, the earliest first, as a table to keep, filter and print.
 async function rlogXlsx() {
@@ -2581,7 +2583,7 @@ async function rlogXlsx() {
     [t("rfDate"), "date", 90, (x) => ({ v: Math.floor(excelDay(x.auto.start)) })], [`${t("rfStart")} (UTC)`, "time", 90, (x) => ({ v: excelDay(x.auto.start) })],
     [`${t("rfEnd")} (UTC)`, "time", 90, (x) => ({ v: excelDay(x.auto.end) })], [t("rfFreq"), "khz", 110, (x) => ({ v: x.auto.hz / 1000 })], field("modulation", "text", 200), field("exchange", "text", 110), field("traffic", "text", 150), field("count", "count", 80),
     field("affiliation", "text", 130), field("purpose", "text", 215), field("main", "code", 130), field("correspondents", "code", 130), [t("rfNumbers"), "code", 110, (x) => ({ v: x.auto.messages || "" })],
-    [t("rfText"), "text", 480, (x) => receivedCell(x.auto.received ?? x.auto.text ?? "", x.auto.detail)], field("note", "text", 200), [t("rfCheckedShort"), "mark", 110, (x) => ({ v: x.edit && x.edit.checked ? "✓" : "", look: "mine" })],
+    [t("rfText"), "text", 480, (x) => receivedCell(x.auto.received ?? x.auto.text ?? "", x.auto.detail, x.auto.decoder)], field("note", "text", 200), [t("rfCheckedShort"), "mark", 110, (x) => ({ v: x.edit && x.edit.checked ? "✓" : "", look: "mine" })],
   ];
   const ends = rows.map((x) => x.auto.end).reduce((a, b) => Math.max(a, b));
   const about = [`${sheetTime(rows[0].auto.start)} – ${sheetTime(ends)} UTC`, t("rlogCount", fmtInt(rows.length)) + (rlog.complete ? "" : `, ${t("rlogNewest")}`),
@@ -2813,7 +2815,8 @@ function loadTasks() {
     renderDetails();
   }).catch(() => {});
 }
-const taskTitle = (id) => { if (id === "manual") return t("recManual"); const k = ((state.tasks && state.tasks.tasks) || []).find((x) => x.id === id); return k ? k.title : t("g_unknown")[0]; };
+const taskNamed = (k) => (lang === "bg" && TASKS_BG[k.id]) || k.title;
+const taskTitle = (id) => { if (id === "manual") return t("recManual"); const k = ((state.tasks && state.tasks.tasks) || []).find((x) => x.id === id); return k ? taskNamed(k) : t("g_unknown")[0]; };
 // The task a recording of this emission (or listed frequency) belongs to:
 // by its label, the listing, or the first mode it is consistent with.
 function taskFor(e, marker) {
@@ -2907,7 +2910,7 @@ function renderTasks() {
     html += `<h3>${esc(t("g_" + g)[0])}</h3><p>${esc(t("g_" + g)[1])}</p>`;
     for (const k of ts) {
       const fr = shownMarkersAll(k.freqs).slice(0, 14);
-      html += `<div class="task"><div class="thead"><b>${esc(k.title)}</b><span class="have ${k.have >= k.want ? "done" : ""}">${esc(t("taskHave", k.have, k.want))}</span><span class="spacer"></span>` +
+      html += `<div class="task"><div class="thead"><b>${esc(taskNamed(k))}</b><span class="have ${k.have >= k.want ? "done" : ""}">${esc(t("taskHave", k.have, k.want))}</span><span class="spacer"></span>` +
         `<button data-rec="${esc(k.id)}" ${d.can_record && !busy ? "" : "disabled"}>${esc(t("recBtn", Math.round(k.seconds / 60)))}</button></div>` +
         (fr.length ? `<div class="fq">` + fr.map((m) => { shown.push(m); return `<button data-f="${shown.length - 1}" data-task="${esc(k.id)}" class="${m.on ? "" : "off"}" title="${esc(markTitle(m))}">${fmtNum(m.hz / 1000, 1)}</button>`; }).join("") +
           (k.listed > fr.length ? `<span class="muted" style="font-size:12px;align-self:center">${esc(t("taskMore", k.listed - fr.length))}</span>` : "") + `</div>`
@@ -2945,7 +2948,7 @@ state.proc = new Map();  // key(rx, id) -> its session: state, decoder, age, pct
 state.left = new Map();  // key(rx, id) -> why it was left: g, i, m, x (interference near the receiver)
 state.lag = {};          // rx -> { at, dropped }: when IQ was last dropped
 function actName(n) {
-  if (n.startsWith("decoder ")) return t("actDecoder", n.slice(8));
+  if (n.startsWith("decoder ")) return t("actDecoder", kindName(n.slice(8)));
   return (L().act || T.en.act)[n] || n;
 }
 function onUsage(m) {
@@ -3110,7 +3113,7 @@ function renderHead() {
 
 function renderChips() {
   const labels = Array.from(state.labels).sort();
-  const items = [["", t("all")], ["-", t("unknown")], ["~proc", t("beingProcessed")]].concat(labels.map((l) => [l, l]));
+  const items = [["", t("all")], ["-", t("unknown")], ["~proc", t("beingProcessed")]].concat(labels.map((l) => [l, kindName(l)]));
   $("chips").innerHTML = items.map(([v, txt]) => `<button class="chip ${state.filterLabel === v ? "on" : ""}" data-v="${esc(v)}">${esc(txt)}</button>`).join("");
   $("chips").querySelectorAll("button").forEach((btn) => (btn.onclick = () => { state.filterLabel = btn.dataset.v; renderChips(); filtersChanged(0); }));
 }
@@ -3119,6 +3122,8 @@ function filters() { return { label: state.filterLabel, text: $("fText").value.t
 function queryString() {
   const f = filters(), q = new URLSearchParams();
   if (f.label && f.label !== "~proc") q.set("label", f.label); if (f.text) q.set("text", f.text);
+  const also = saidInLog(f.text);
+  if (also) q.set("also", also);
   return q.toString();
 }
 
@@ -3136,7 +3141,7 @@ function exportQuery() {
   return q;
 }
 function exportFilter() {
-  const f = filters(), label = f.label === "-" ? t("unknown") : f.label === "~proc" ? "" : f.label;
+  const f = filters(), label = f.label === "-" ? t("unknown") : f.label === "~proc" ? "" : kindName(f.label);
   return [label || f.text ? t("exportFilter", label, f.text) : "", $("exportUnknown").checked || f.label ? "" : t("exportKnown")].filter(Boolean).join(", ");
 }
 function exportReady(on) { for (const id of ["exportXlsx", "exportCsv", "exportJson"]) $(id).disabled = !on; $("exportPeriod").disabled = false; $("exportUnknown").disabled = !!filters().label; }
@@ -3174,7 +3179,7 @@ const measuredOf = (e) => { const m = (e.features || {}).modulation; return !e.l
 // What the sheet needs of an emission, and no more. (A transcript's line
 // belongs to none: the log knows it by its time.)
 const exportRow = (e) => ({ key: `${e.session}:${e.rx}:${e.id || Math.round(e.start * 1000)}`, rx: e.rx, start: e.start, end: e.end, hz: Math.round(e.centre),
-  width: e.id ? Math.round(e.hi - e.lo) : "", snr: e.id && e.snr !== null ? e.snr : "", label: e.label, kind: [e.label, kindMore(e)].filter(Boolean).join(" · "), modulation: e.modulation,
+  width: e.id ? Math.round(e.hi - e.lo) : "", snr: e.id && e.snr !== null ? e.snr : "", label: e.label, kind: [kindName(e.label), kindMore(e)].filter(Boolean).join(" · "), modulation: e.modulation,
   measured: measuredOf(e), received: e.received, detail: e.detail });
 async function emissionsWorkbook(rows, from, newest) {
   const log = await entriesSince(from), of = (e) => log.get(e.key), multi = rows.some((e) => e.rx > 0);
@@ -3187,7 +3192,7 @@ async function emissionsWorkbook(rows, from, newest) {
     { head: t("colSnrLong"), kind: "tenth", max: 80, of: (e) => ({ v: e.snr }) }, { head: t("colKind"), kind: "text", max: 220, of: (e) => (e.label ? { v: e.kind } : { v: t("unrecognised"), look: "faint" }) },
     { head: t("rfModulation"), kind: "text", max: 200, of: (e) => (of(e) ? logCell(of(e), "modulation") : { v: e.modulation }) },
     field("exchange", "text", 110), field("traffic", "text", 150), field("count", "count", 80), field("main", "code", 130), field("correspondents", "code", 130),
-    { head: t("colMeasured"), kind: "text", max: 330, of: (e) => ({ v: e.measured }) }, { head: t("rfText"), kind: "text", max: 480, of: (e) => receivedCell(e.received, e.detail) },
+    { head: t("colMeasured"), kind: "text", max: 330, of: (e) => ({ v: e.measured }) }, { head: t("rfText"), kind: "text", max: 480, of: (e) => receivedCell(e.received, e.detail, e.label) },
   ];
   const last = rows.reduce((a, e) => Math.max(a, e.end), 0);
   const about = [`${sheetTime(rows[0].start)} – ${sheetTime(last)} UTC`, t("exportCount", fmtInt(rows.length)) + (newest ? `, ${t("exportMost", fmtInt(EXCEL_ROWS))}` : ""), exportFilter(), t("rlogBold")].filter(Boolean).join("  ·  ");
@@ -3282,7 +3287,7 @@ function measuredText(f) {
 }
 function kindTag(e) {
   const more = kindMore(e);
-  if (e.label) return '<span class="tag">' + esc(e.label) + "</span>" + (more ? ` <span class="ptag">${esc(more)}</span>` : "");
+  if (e.label) return '<span class="tag">' + esc(kindName(e.label)) + "</span>" + (more ? ` <span class="ptag">${esc(more)}</span>` : "");
   const measured = measuredText(e.features);
   if (measured) {
     const cons = (e.features.consistent || []).map((c) => c.mode + (c.p >= 0 ? ` ${fmtInt(100 * c.p)} %` : "")).join(", ");
@@ -3301,7 +3306,7 @@ function renderTable() {
       if (f.label === "-" && e.label) return false;
       if (f.label === "~proc" && !state.proc.has(key(e.rx, e.id))) return false;
       if (f.label && f.label !== "-" && f.label !== "~proc" && e.label !== f.label) return false;
-      if (f.text && !(state.texts.get(key(e.rx, e.id)) || "").toLowerCase().includes(f.text.toLowerCase())) return false;
+      if (f.text && !saidHolds(state.texts.get(key(e.rx, e.id)) || "", f.text)) return false;
       return true;
     });
   }
@@ -3319,7 +3324,7 @@ function renderTable() {
       `<td class="num">${fmtKhz(e.centre)}</td><td class="num tech">${fmtInt(occupied(e))}</td><td class="num tech">${fmtNum(e.snr, 1)}</td>` +
       `<td class="num">${fmtDur(e.end - e.start)}</td>` +
       `<td class="kind">${kindTag(e)}${procTag(e)}</td>` + (logCols ? logCells(e) : "") +
-      `<td class="text">${esc(text.slice(-140))}</td></tr>`;
+      `<td class="text">${esc(said(text, /PSK/.test(e.label) ? e.label : "").slice(-140))}</td></tr>`;
   }).join("");
   // Lines of a decoder that belong to no emission (the voice transcripts:
   // what the operator hears, written down) are rows of their own under
@@ -3327,10 +3332,10 @@ function renderTable() {
   let loose = [];
   if (state.mode === "live" && f.label && f.label !== "-" && f.label !== "~proc")
     loose = state.decodes.filter((d) => !d.id && d.decoder === f.label &&
-      (!f.text || String(d.text || "").toLowerCase().includes(f.text.toLowerCase()))).slice(-500).reverse();
+      (!f.text || saidHolds(String(d.text || ""), f.text, d.decoder))).slice(-500).reverse();
   const looseHtml = loose.map((d) => `<tr class="ended loose">` + (multi ? `<td>${d.rx + 1}</td>` : "") +
     `<td class="mono">${fmtTime(d.utc)}</td><td class="num">${d.freq ? fmtKhz(d.freq) : ""}</td><td class="num tech"></td><td class="num tech"></td>` +
-    `<td class="num"></td><td>${esc(d.decoder)}</td>${logCols ? '<td class="lg"></td>'.repeat(LOG_COLS.length) : ""}<td class="text loosetext">${esc(d.text || "")}</td></tr>`).join("");
+    `<td class="num"></td><td>${esc(kindName(d.decoder))}</td>${logCols ? '<td class="lg"></td>'.repeat(LOG_COLS.length) : ""}<td class="text loosetext">${esc(d.text || "")}</td></tr>`).join("");
   $("emBody").innerHTML = looseHtml + html;
   if (loose.length) $("emCount").textContent = t("shown", total + loose.length);
   $("emEmpty").hidden = rows.length + loose.length > 0;
@@ -3466,7 +3471,7 @@ function drawZoomMarks() {
     const a = Math.max(0, at(e.lo)), z = Math.min(100, at(e.hi)), b = document.createElement("div");
     b.className = "zband " + (e.label ? "dec" : "und");
     b.style.left = a + "%"; b.style.width = Math.max(0.6, z - a) + "%";
-    b.title = `${fmtKhz(e.centre)} kHz${e.label ? " · " + e.label : ""}`;
+    b.title = `${fmtKhz(e.centre)} kHz${e.label ? " · " + kindName(e.label) : ""}`;
     box.appendChild(b);
   }
   const f = state.selectedFree, e = state.selectedKey ? state.emissions.get(state.selectedKey) || selectedRow : null;
@@ -3673,7 +3678,7 @@ function renderDetails() {
   }
   if (e) {
     const onAir = e.event !== "end";
-    head += `<div style="margin-top:4px">${e.label ? '<span class="tag">' + esc(e.label) + "</span>" : '<span class="tag und">' + esc(t("unrecognised")) + "</span>"} ` +
+    head += `<div style="margin-top:4px">${e.label ? '<span class="tag">' + esc(kindName(e.label)) + "</span>" : '<span class="tag und">' + esc(t("unrecognised")) + "</span>"} ` +
       `<span class="muted">${onAir ? '<span class="onair"></span>' + esc(t("dOnAir")) : esc(t("dEnded"))}</span></div>`;
     const ft = featuresText(e.features);
     html += `<dl>` + (ft ? `<dt>${esc(t("dMeasured"))}</dt><dd title="${esc(t("measuredTip"))}">${esc(ft)}</dd>` : "") +
@@ -3736,7 +3741,7 @@ function renderDetails() {
     const f = $("dFreq"), text = (centre / 1000).toFixed(3);
     if (document.activeElement !== f) { if (f.value !== text) f.value = text; }
     // What is there: each a button that selects it.
-    const here = emissionsAt(rx, centre, 30).map((x) => `<button type="button" data-k="${esc(key(x.rx, x.id))}">${esc(x.label || featuresText(x.features) || t("unrecognised"))} · ${fmtKhz(x.lo)}–${fmtKhz(x.hi)}</button>`).join("");
+    const here = emissionsAt(rx, centre, 30).map((x) => `<button type="button" data-k="${esc(key(x.rx, x.id))}">${esc(kindName(x.label) || featuresText(x.features) || t("unrecognised"))} · ${fmtKhz(x.lo)}–${fmtKhz(x.hi)}</button>`).join("");
     const hereHtml = here ? `<div class="note">${esc(t("dHere"))}</div><div class="here">${here}</div>` : "";
     if ($("dHere").dataset.html !== hereHtml) {
       $("dHere").dataset.html = hereHtml;
@@ -3762,12 +3767,12 @@ function renderDetails() {
   if (e) {
     const text = state.texts.get(key(e.rx, e.id)) || "";
     if (!tWrap.firstChild) tWrap.innerHTML = `<div class="note">${esc(t("dText"))}</div><div class="textbox"></div>`;
-    const tb = tWrap.querySelector(".textbox"), shown = tb.dataset.text;
+    const tb = tWrap.querySelector(".textbox"), shown = tb.dataset.lang === lang ? tb.dataset.text : undefined;
     if (text !== shown) {
       const atEnd = tb.scrollTop + tb.clientHeight >= tb.scrollHeight - 4;
       if (shown && text.startsWith(shown)) tb.insertAdjacentHTML("beforeend", textHtml(text.slice(shown.length)));
       else tb.innerHTML = text ? textHtml(text) : '<span class="muted">' + esc(t("dNoText")) + "</span>";
-      tb.dataset.text = text;
+      tb.dataset.text = text; tb.dataset.lang = lang;
       if (atEnd) tb.scrollTop = tb.scrollHeight;
     }
     const th = threadHtml(e), thWrap = $("dThread");
@@ -3819,7 +3824,7 @@ function renderDetails() {
   $("dHist").onclick = () => {
     const mine = myMarkerOf(mk);
     const cw = (e && e.label === "CW") || (mine && (mine.demod === "CW" || mine.decoder === "CW")) || (mk && mk.demod === "CW");
-    openHistory(mine ? mine.hz : centre, mine ? mine.label : mk ? mk.label || mk.mode : e && e.label ? e.label : "", cw ? 150 : 1500);
+    openHistory(mine ? mine.hz : centre, mine ? mine.label : mk ? mk.label || mk.mode : e && e.label ? kindName(e.label) : "", cw ? 150 : 1500);
   };
   const setText = (id, text) => { const el = $(id); if (el.textContent !== text) el.textContent = text; };
   setText("dListen", t("listen"));
@@ -3850,7 +3855,7 @@ function threadHtml(e) {
   for (const d of ds) {
     const k = key(d.rx || 0, d.id);
     const head = k !== last ? `<span class="time">${fmtTime(d.utc)} · ${fmtKhz(d.freq)}${k === self ? " ◂" : ""}</span> ` : "";
-    html += `<div>${head}${textHtml(d.text)}</div>`;
+    html += `<div>${head}${textHtml(d.text, d.decoder)}</div>`;
     last = k;
   }
   return html + `</div><p class="note">${esc(t("threadNote"))}</p>`;
@@ -3898,14 +3903,14 @@ function renderHistory(d) {
   for (const x of ds) {
     const dd = fmtDateTime(x.utc).slice(0, 10);
     if (dd !== day) { html += `<div class="day">${esc(dd)}</div>`; day = dd; }
-    html += `<div class="text"><span class="time">${fmtTime(x.utc)} · ${fmtKhz(x.freq)} · ${esc(x.decoder)}</span> ${textHtml(x.text)}</div>`;
+    html += `<div class="text"><span class="time">${fmtTime(x.utc)} · ${fmtKhz(x.freq)} · ${esc(kindName(x.decoder))}</span> ${textHtml(x.text, x.decoder)}</div>`;
   }
   html += `<h3>${esc(t("histOnAir"))}</h3>`;
   day = "";
   for (const s of spans.slice().reverse()) {
     const dd = fmtDateTime(s.start).slice(0, 10);
     if (dd !== day) { html += `<div class="day">${esc(dd)}</div>`; day = dd; }
-    html += `<div class="span">${fmtTime(s.start)}–${fmtTime(s.end)} (${fmtDur(s.end - s.start)})${s.labels.size ? " · " + esc([...s.labels].join(", ")) : ""}${s.session === d.session ? " · " + esc(t("histThisRun")) : ""}</div>`;
+    html += `<div class="span">${fmtTime(s.start)}–${fmtTime(s.end)} (${fmtDur(s.end - s.start)})${s.labels.size ? " · " + esc([...s.labels].map(kindName).join(", ")) : ""}${s.session === d.session ? " · " + esc(t("histThisRun")) : ""}</div>`;
   }
   box.innerHTML = html + `</div>`;
   bindHist();
@@ -3914,15 +3919,243 @@ function bindHist() {
   $("histBody").querySelectorAll("[data-hw]").forEach((b) => (b.onclick = () => { histFor.width = Number(b.dataset.hw); loadHistory(); }));
 }
 
+// ------------------------------------------- the decoders' sentences ----
+// What the program itself says of a signal ("STANAG 4285 recognised by ...",
+// a DSC call put in words) is kept in the log in English, whatever the
+// window's language: the radio log reads it. Here it is put in Bulgarian to
+// be shown. What a station sent is never touched: SAID_FROM knows where a
+// sentence of the program's begins, and it ends where the next one does or
+// at the line's end; names, picture files and quoted messages in it stay.
+// {n} is a number, {1} the first of them. tests/test_said.mjs fails when a
+// decoder's sentence is not here.
+const SAID = [
+  // Serial modems.
+  ["recognised by its {n}-symbol synchronisation sequence, every {n} ms ({n} Bd)", "е разпознат по синхронизиращата си поредица от {1} символа, повтаряна на {2} ms ({3} Bd)"],
+  ["recognised by its {n}-symbol mini-probes, every {n} ms ({n} Bd)", "е разпознат по кратките си пробни поредици от {1} символа, повтаряни на {2} ms ({3} Bd)"],
+  ["recognised by its probes: {n} known symbols after every {n} data symbols ({n} Bd; {n} or {n} bps)", "е разпознат по пробните си поредици: {1} известни символа след всеки {2} символа с данни ({3} Bd; {4} или {5} bps)"],
+  ["recognised by its probes: {n} known symbols after every {n} data symbols ({n} Bd; {n} to {n} bps)", "е разпознат по пробните си поредици: {1} известни символа след всеки {2} символа с данни ({3} Bd; от {4} до {5} bps)"],
+  ["recognised by", "е разпознат по"], ["recognised by its synchronisation preamble", "е разпознат по синхронизиращата си преамбюла"],
+  ["score {n} ({n} times the median alignment's)", "оценка {1} ({2} пъти над обичайната при случайно съвпадение)"],
+  ["carrier {n} Hz from the emission's centre", "носещата е на {1} Hz от центъра на излъчването"],
+  ["its preamble:", "преамбюлата му:"],
+  ["the traffic is not decoded", "обменът не се декодира"],
+  ["the traffic is not shown", "обменът не се показва"],
+  ["{n} segments, counted down {n} to {n}", "{1} сегмента, отброени от {2} до {3}"],
+  ["bps digital voice", "bps, цифров говор"],
+  ["short interleave, or none", "късо преплитане или без преплитане"],
+  ["short interleave", "късо преплитане"],
+  ["long interleave", "дълго преплитане"],
+  ["STANAG 4285's data mode, found by decoding it:", "Режимът на данните на STANAG 4285, намерен чрез декодиране:"],
+  ["its code words agree with {n} % of the bits received, {n} points more than by chance; the next mode, {n}", "кодовите му думи съвпадат с {1} % от приетите битове, с {2} пункта повече от случайното; следващият режим – с {3}"],
+  ["data, no coded mode clear ({n} frames)", "данни, без ясен режим на кодиране ({1} рамки)"],
+  ["no mode clear ({n} frames)", "няма ясен режим ({1} рамки)"],
+  // Telegraphs, codes, Akula.
+  ["shift {n} Hz: a telegraph, its two tones keyed in turn", "отместване {1} Hz: телетип, двата му тона се редуват"],
+  ["idling, no traffic", "поддържа връзката, без обмен"],
+  ["sending, content not read", "предава, съдържанието не е прочетено"],
+  ["{n}-bit words of constant weight {n}:{n} ({n} % of {n} in a row): the kind of code CIS-36-50 and CIS-50-50 (T-600), SITOR and several ARQ systems use", "{1}-битови думи с постоянно тегло {2}:{3} ({4} % от {5} поредни): вид код, който използват CIS-36-50 и CIS-50-50 (T-600), SITOR и няколко ARQ системи"],
+  ["content not read", "съдържанието не е прочетено"],
+  ["burst with Akula's sync and end groups, {n} six-bit words between them", "пакет с групите на Akula за синхронизация и за край, с {1} шестбитови думи между тях"],
+  ["burst ending in Akula's end group (no sync group: a data-only burst, or its start was missed)", "пакет, който завършва с групата за край на Akula (без група за синхронизация: пакет само с данни или пропуснато начало)"],
+  ["{n} bit of the groups wrong", "{1} сгрешен бит в групите"],
+  ["{n} bits of the groups wrong", "{1} сгрешени бита в групите"],
+  ["content encrypted, not shown", "съдържанието е шифровано и не се показва"],
+  // Interference near the receiver.
+  ["a line of a comb every {n} Hz", "линия от поредица през {1} Hz"],
+  ["its harmonics", "хармоници"],
+  ["{n} Hz from its multiples", "{1} Hz от кратните ѝ"],
+  ["{n} of its lines seen from {n} to {n} MHz since", "{1} нейни линии, видени от {2} до {3} MHz от"],
+  ["{n} of its lines seen since", "{1} нейни линии, видени от"],
+  ["interference near the receiver, most likely", "най-вероятно смущение близо до приемника"],
+  // Radars, DRM, wideband modems, AM.
+  ["over-the-horizon radar: sweeps up through {n} kHz, {n} a second, without a pause", "задхоризонтен радар: свип нагоре през {1} kHz, {2} пъти в секунда, без пауза"],
+  ["over-the-horizon radar: sweeps down through {n} kHz, {n} a second, without a pause", "задхоризонтен радар: свип надолу през {1} kHz, {2} пъти в секунда, без пауза"],
+  ["over-the-horizon radar: pulses that sweep up through {n} kHz in {n} ms, {n} a second", "задхоризонтен радар: импулси със свип нагоре през {1} kHz за {2} ms, {3} в секунда"],
+  ["over-the-horizon radar: pulses that sweep down through {n} kHz in {n} ms, {n} a second", "задхоризонтен радар: импулси със свип надолу през {1} kHz за {2} ms, {3} в секунда"],
+  ["DRM robustness mode", "DRM, режим на устойчивост"],
+  ["OFDM digital broadcasting", "цифрово радиоразпръскване (OFDM)"],
+  ["{n} kHz wide", "с ширина {1} kHz"],
+  ["the programme is not decoded", "програмата не се декодира"],
+  ["OFDM with the timing of DRM's robustness mode", "OFDM с времената на режима на устойчивост на DRM"],
+  ["in about {n} Hz: the amateur WinDRM and EasyPal (digital pictures and files) use it, other systems may too", "в около {1} Hz: използват го любителските WinDRM и EasyPal (цифрови картини и файлове), възможно е и други системи"],
+  ["wideband data modem, {n} kHz wide: the same known symbols in every frame of {n} ms", "широколентов модем за данни с ширина {1} kHz: едни и същи известни символи във всяка рамка от {2} ms"],
+  ["content not decoded", "съдържанието не се декодира"],
+  ["AM broadcast: carrier at {n} kHz with alike sidebands either side (about {n} kHz each)", "Радиоразпръскване с AM: носеща на {1} kHz с еднакви странични ленти от двете страни (около {2} kHz всяка)"],
+  // Voice.
+  ["Voice (AM): carrier at {n} kHz, the voice on both sides of it (A3E)", "Говор (AM): носеща на {1} kHz, говорът е от двете ѝ страни (A3E)"],
+  ["Voice (SSB, sideband not clear): speech, by its pitch, pauses and moving spectrum", "Говор (SSB, страничната лента не е ясна): реч, познат по височината на тона, паузите и променливия спектър"],
+  ["Voice (", "Говор ("],
+  ["dial {n} kHz, where its harmonics meet", "везна {1} kHz, където се събират хармониците му"],
+  ["a reduced carrier on the dial", "намалена носеща на везната"],
+  ["a full carrier on the dial", "пълна носеща на везната"],
+  ["listen in", "слушайте на"], ["dial {n} kHz", "везна {1} kHz"], ["the voice is on both sides of its carrier", "говорът е от двете страни на носещата му"],
+  ["as you set it for this frequency: dial about {n} kHz", "както сте задали за тази честота: везна около {1} kHz"],
+  ["speech, by its pitch, pauses and moving spectrum", "реч, позната по височината на тона, паузите и променливия спектър"],
+  ["as you set it for this frequency", "както сте задали за тази честота"],
+  ["voiced {n} %, pauses {n} %, spectral change {n}", "звучна реч {1} %, паузи {2} %, промяна на спектъра {3}"],
+  // Pictures and time signals.
+  ["radiofax, {n} lines a minute", "радиофакс, {1} реда в минута"],
+  ["receiving the picture", "приема се картина"],
+  ["picture (not kept)", "картина (не е запазена)"],
+  ["{n} lines at {n} a minute", "{1} реда, {2} в минута"],
+  ["no phasing lines received: the picture is cut where reception began", "не са приети редове за фазиране: картината започва там, където е започнало приемането"],
+  ["from its header", "по заглавната му част"],
+  ["from its sync pulses: reception began inside the picture", "по синхроимпулсите му: приемането е започнало по средата на картината"],
+  ["time signal: second pulses (exactly {n} s apart)", "сигнал за точно време: секундни импулси (точно през {1} s)"],
+  ["DCF77 time code:", "Код за време на DCF77:"],
+  ["MSF time code:", "Код за време на MSF:"],
+  ["(Monday)", "(понеделник)"], ["(Tuesday)", "(вторник)"], ["(Wednesday)", "(сряда)"], ["(Thursday)", "(четвъртък)"], ["(Friday)", "(петък)"], ["(Saturday)", "(събота)"], ["(Sunday)", "(неделя)"],
+  // DSC: the terms of the GMDSS.
+  ["distress alert from", "сигнал за бедствие от"],
+  ["all ships call", "повикване до всички кораби"],
+  ["automatic service call to", "повикване за автоматична служба до"],
+  ["selective call to", "избирателно повикване до"],
+  ["group call to", "групово повикване до"],
+  ["geographic area call (area", "повикване до географски район (район"],
+  ["call, format", "повикване, формат"],
+  ["routine", "обикновено"], ["safety", "безопасност"], ["urgency", "спешност"], ["distress", "бедствие"],
+  ["fire or explosion", "пожар или експлозия"], ["flooding", "наводняване"], ["collision", "сблъскване"], ["grounding", "засядане"],
+  ["listing", "крен"], ["sinking", "потъване"], ["disabled and adrift", "без управление, на дрейф"], ["undesignated", "без посочена причина"],
+  ["abandoning ship", "напускане на кораба"], ["piracy or armed attack", "пиратство или въоръжено нападение"], ["man overboard", "човек зад борда"],
+  ["EPIRB emission", "сигнал от аварийна радиобуя (EPIRB)"], ["nature {n}", "причина {1}"],
+  ["no position", "без координати"], ["position", "координати"], ["at {n} UTC", "в {1} UTC"],
+  ["F3E/G3E telephony", "телефония F3E/G3E"], ["F3E/G3E duplex telephony", "дуплексна телефония F3E/G3E"], ["J3E telephony", "телефония J3E"],
+  ["polling", "запитване"], ["unable to comply", "не може да се изпълни"], ["end of call", "край на повикването"], ["data", "данни"],
+  ["distress acknowledgement", "потвърждение на бедствие"], ["distress relay", "препредаване на бедствие"],
+  ["F1B/J2B FEC teleprinter", "телетип F1B/J2B FEC"], ["F1B/J2B ARQ teleprinter", "телетип F1B/J2B ARQ"],
+  ["test", "проба"], ["position update", "обновяване на координатите"], ["no information", "без информация"], ["telecommand {n}", "телекоманда {1}"],
+  ["receive {n} kHz", "приемане {1} kHz"], ["transmit {n} kHz", "предаване {1} kHz"], ["then", "следва"],
+  ["acknowledgement requested", "иска потвърждение"], ["acknowledgement", "потвърждение"],
+  // HFDL.
+  ["squitter of ground station", "служебно съобщение (squitter) на наземна станция"],
+  ["to ground station", "до наземна станция"], ["ground station", "наземна станция"], ["aircraft ID", "самолет с ID"],
+  ["not UTC synchronised", "несинхронизирана по UTC"], ["UTC synchronised", "синхронизирана по UTC"], ["frame {n} slot {n}", "рамка {1}, слот {2}"],
+  ["acknowledged data", "потвърдени данни"], ["log-on denied", "отказано вписване"], ["log-off request", "заявка за отписване"],
+  ["log-on resume confirmed", "потвърдено възобновяване на вписването"], ["log-on resume", "възобновяване на вписването"],
+  ["log-on request", "заявка за вписване"], ["log-on confirmed", "потвърдено вписване"], ["LPDU type", "LPDU от вид"],
+  ["aircraft address", "адрес на самолета"], ["given ID {n}", "получава ID {1}"], ["an LPDU that fails its check", "LPDU с грешна контролна сума"],
+  // ALE. The protocol's own names (LE_Call, LSU_Req, LDL_512 ...) stay.
+  ["2G ALE (MIL-STD-188-141A) by its eight tones {n} Hz apart, dial {n} kHz USB", "ALE 2G (MIL-STD-188-141A) по осемте си тона през {1} Hz, везна {2} kHz USB"],
+  ["its words could not be read", "думите му не се разчитат"],
+  ["(sounding)", "(сондиране)"], ["(no conclusion)", "(без край)"], ["LQA requested", "иска LQA"],
+  ["CMD Noise report: max {n} dB, mean {n} dB", "CMD доклад за шума: най-много {1} dB, средно {2} dB"],
+  ["CMD Advanced LQA", "CMD разширен LQA"], ["CMD Channels", "CMD канали"], ["CMD Frequency", "CMD честота"],
+  ["CMD Analog port selection", "CMD избор на аналогов порт"], ["CMD Crypto negotiation", "CMD договаряне на шифроване"],
+  ["CMD Data port selection", "CMD избор на порт за данни"], ["CMD Modem negotiation", "CMD договаряне на модем"], ["CMD Digital squelch", "CMD цифров шумоподавител"],
+  ["CMD Mode selection", "CMD избор на режим"], ["CMD Power control", "CMD управление на мощността"], ["CMD LQA report", "CMD доклад LQA"],
+  ["burst received intact, data encrypted (linking protection) or not to the standard", "пакет, приет цял, но данните са шифровани (защита на връзката) или не са по стандарта"],
+  ["burst, data not decoded (too weak or damaged)", "пакет, данните не са декодирани (твърде слаб или повреден)"],
+  ["3G BW5 burst (STANAG 4538 fast link set-up): BW1's preamble and {n} Walsh symbols of data; its coding is not public, not decoded", "Пакет 3G BW5 (бързо установяване на връзка по STANAG 4538): преамбюлата на BW1 и {1} символа на Уолш с данни; кодирането му не е публично, не е декодиран"],
+  ["3G burst with BW1's preamble but {n} Walsh symbols of data (a BW1 has {n}): a STANAG 4538 waveform whose coding is not public, not decoded", "Пакет 3G с преамбюлата на BW1, но с {1} символа на Уолш с данни (BW1 има {2}): вид сигнал по STANAG 4538, чието кодиране не е публично, не е декодиран"],
+];
+SAID.push(...[
+  // ALE again: the commands that remain, and what 3G and 4G messages say.
+  ["CMD Adjust slot width", "CMD настройка на ширината на слота"], ["CMD Station busy", "CMD станцията е заета"], ["CMD Channel busy", "CMD каналът е зает"],
+  ["CMD Set dwell time", "CMD задаване на времето на престой"], ["CMD Halt and wait", "CMD спри и чакай"], ["CMD Contact later", "CMD връзка по-късно"],
+  ["CMD Meet me", "CMD среща на друг канал"], ["CMD Poll operator", "CMD извикай оператора"], ["CMD Request operator ACK", "CMD иска потвърждение от оператора"],
+  ["CMD Schedule periodic function", "CMD планиране на периодично действие"], ["CMD Quiet contact", "CMD тиха връзка"], ["CMD Respond and wait", "CMD отговори и чакай"],
+  ["CMD Set sounding interval", "CMD задаване на интервала на сондиране"], ["CMD Tune and wait", "CMD настрой и чакай"], ["CMD Set slot width", "CMD задаване на ширината на слота"],
+  ["CMD Do not respond", "CMD не отговаряй"], ["CMD Year and date", "CMD година и дата"], ["CMD Zulu time", "CMD време по UTC"], ["CMD Scheduling", "CMD планиране"],
+  ["CMD Capabilities/version", "CMD възможности/версия"], ["CMD Time exchange", "CMD обмен на време"], ["CMD Capabilities", "CMD възможности"], ["CMD Version", "CMD версия"], ["CMD User-unique function", "CMD потребителска функция"],
+  ["3G-ALE PDU received intact but fails its CRC (linking protection, or not to the standard)", "Съобщение 3G-ALE, прието цяло, но с грешна контролна сума (защита на връзката или не е по стандарта)"],
+  ["3G-ALE PDU not decoded (too weak or corrupted)", "Съобщение 3G-ALE, недекодирано (твърде слабо или повредено)"],
+  ["traffic management PDU received intact but fails its CRC (linking protection, HDL/LDL, or not to the standard)", "Съобщение за управление на обмена, прието цяло, но с грешна контролна сума (защита на връзката, HDL/LDL или не е по стандарта)"],
+  ["traffic management PDU not decoded (too weak or corrupted, or HDL/LDL)", "Съобщение за управление на обмена, недекодирано (твърде слабо или повредено, или HDL/LDL)"],
+  ["WALE PDU received intact but fails its CRC (encrypted: linking protection, or not to the standard)", "Съобщение WALE, прието цяло, но с грешна контролна сума (шифровано: защита на връзката, или не е по стандарта)"],
+  ["WALE PDU not decoded (too weak or corrupted)", "Съобщение WALE, недекодирано (твърде слабо или повредено)"],
+  ["reserved", "резервирано"], ["vendor", "на производителя"], ["to member", "до участник"], ["from", "от"], ["to all", "до всички"], ["to", "до"], ["status:", "състояние:"],
+  ["(net entry member number)", "(номер за влизане в мрежата)"], ["nominal", "нормално"], ["time server", "сървър за време"], ["commencing EMCON", "започва радиомълчание (EMCON)"],
+  ["leaving network", "напуска мрежата"], ["3G ARQ packet data", "пакетни данни 3G ARQ"], ["HF modem circuit", "модемна връзка"], ["analog voice circuit", "аналогова гласова връзка"],
+  ["high-quality circuit", "висококачествена връзка"], ["unicast ARQ packet", "пакет ARQ до една станция"], ["unicast circuit", "връзка с една станция"], ["multicast circuit", "връзка с няколко станции"],
+  ["control", "управление"], ["link", "връзка"], ["continue handshake", "продължаване на установяването"], ["abort handshake", "прекъсване на установяването"], ["reason:", "причина:"], ["reason", "причина"],
+  ["commence traffic setup", "начало на подготовката за обмен"], ["voice traffic", "гласов обмен"], ["link release", "освобождаване на връзката"], ["channel {n}", "канал {1}"],
+  ["sync check", "проверка на синхронизацията"], ["time quality {n}", "качество на времето {1}"], ["slot {n}", "слот {1}"], ["command {n}", "команда {1}"], ["argument {n}", "аргумент {1}"],
+  ["early", "по-рано"], ["late", "по-късно"], ["server group {n}", "сървърна група {1}"], ["dwell {n}", "престой {1}"], ["countdown {n}", "отброяване {1}"],
+  ["traffic", "обмен"], ["traffic:", "обмен:"], ["priority highest", "приоритет най-висок"], ["priority high", "приоритет висок"], ["priority routine", "приоритет обикновен"], ["priority low", "приоритет нисък"],
+  ["no traffic", "без обмен"], ["analog voice", "аналогов говор"], ["low-latency {n} bps", "малко закъснение, {1} bps"], ["best throughput", "най-голяма скорост"], ["low error rate", "малко грешки"],
+  ["STANAG 5069 wideband", "STANAG 5069, широколентов"], ["adaptive", "адаптивно"], ["LQA exchange", "обмен на LQA"], ["time of day", "час"], ["up to {n} kHz", "до {1} kHz"],
+  ["off", "изключена"], ["receive only", "само приема"], ["normal", "нормално"], ["override", "с предимство"], ["(more follows)", "(следва още)"], ["(one-way)", "(еднопосочно)"],
+  ["assigned", "назначен"], ["occupied", "зает"], ["count {n}", "брой {1}"], ["Link setup PDU type {n}", "Съобщение за установяване на връзка, вид {1}"], ["TM PDU type {n}", "Съобщение TM, вид {1}"],
+  ["Utility PDU type {n}", "Служебно съобщение, вид {1}"], ["PDU protocol {n}", "Съобщение, протокол {1}"], ["Text message PDU {n}", "Текстово съобщение, част {1}"], ["Text message", "Текстово съобщение"], ["(incomplete)", "(непълно)"],
+  ["Binary message PDU {n}", "Двоично съобщение, част {1}"], ["Message header", "Заглавна част на съобщение"], ["purpose", "предназначение"], ["time", "време"], ["(min:s)", "(мин:с)"],
+]);
+// Where a sentence of the program's begins.
+const SAID_FROM = new RegExp("(?<![A-Za-z])(?:" + [
+  "distress alert from ", "all ships call", "automatic service call to ", "selective call to ", "group call to ", "geographic area call ", "call, format \\d",
+  "squitter of ground", "aircraft ID \\d+ to ground", "ground station \\d+ (?:\\([^()]*\\) )?to aircraft", "time signal: second", "DCF77 time code:", "MSF time code:",
+  "burst with Akula", "burst ending in Akula", "7-bit words of constant", "(?:STANAG \\d{4}|MIL-STD-188-110A) recognised by", "STANAG 4285's data mode", "a line of a comb every",
+  "over-the-horizon radar:", "DRM robustness mode", "OFDM with the timing", "wideband data modem,", "2G ALE \\(MIL-STD", "Voice \\((?:USB|LSB|AM|SSB)", "AM broadcast: carrier",
+  "F1B [\\d.]+ Bd, shift", "radiofax, \\d", "SSTV [A-Z][^()\\n]{1,24}\\(from its", "\\[picture [^\\]\\n]*\\]", "picture \\(not kept\\)",
+  "LE_[A-Z]\\w+  ", "TM_[A-Z]+  ", "LSU_\\w+ ", "TOD_Resp  ", "Fill_Re\\w+  ", "Link setup PDU type", "TM PDU type", "Utility PDU type", "PDU protocol \\d", "Text message (?:PDU \\d|\")",
+  "Binary message PDU", "Message header  ", "3G-ALE PDU ", "3G (?:BW5 )?burst", "(?:BW\\d|Deep WALE|Fast WALE) burst", "traffic management PDU", "WALE PDU ", "CMD [A-Z]",
+].join("|") + ")|\\((?:sounding|no conclusion)\\)", "g");
+// The decoders whose text is what a station sent, and the transcripts.
+const RECEIVED = /^(?:CW|NAVTEX|SITOR|RTTY|FT8|FT4|WSPR|Transcript)|PSK/;
+const saidParts = (en) => en.split(/\{n\}/);
+let saidRules = null;
+function saidIn(sentence) {
+  if (!saidRules) {
+    // One expression of all the phrases, the longest first; which one it was
+    // is told by its group, its numbers are the groups after.
+    const list = SAID.slice().sort((a, b) => b[0].length - a[0].length), group = [];
+    let at = 1;
+    const source = list.map(([en, bg]) => {
+      const parts = saidParts(en).map((p) => p.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&"));
+      group.push([at, parts.length - 1, bg]);
+      at += parts.length;
+      return `((?<![A-Za-z\\d-])${parts.join("([-+]?\\d+(?:\\.\\d+)?(?:e[-+]?\\d+)?)")}${/[A-Za-z\d}]$/.test(en) ? "(?![A-Za-z\\d-])" : ""})`;
+    }).join("|");
+    saidRules = { re: new RegExp(source, "g"), group };
+  }
+  // (Pictures' names and what is quoted stay as they are.)
+  return sentence.split(/(\[picture [^\]]*\]|"[^"]*")/).map((piece, i) => i % 2 ? piece :
+    piece.replace(saidRules.re, (...m) => {
+      const [at, , bg] = saidRules.group.find(([g]) => m[g] !== undefined);
+      return bg.replace(/\{(\d)\}/g, (_, k) => m[at + Number(k)]);
+    }).replace(/(\d)\.(\d)/g, "$1,$2")).join("");
+}
+const saidKept = new Map();
+function said(text, decoder) {
+  if (lang !== "bg" || !text || (decoder && RECEIVED.test(decoder)) || !/[a-z]{3}/.test(text)) return text || "";
+  let out = saidKept.get(text);
+  if (out !== undefined) return out;
+  const from = [...text.matchAll(SAID_FROM)].map((m) => m.index);
+  out = from.length ? text.slice(0, from[0]) : text;
+  from.forEach((at, i) => {
+    const piece = text.slice(at, from[i + 1]), line = piece.indexOf("\n");
+    out += line < 0 ? saidIn(piece) : saidIn(piece.slice(0, line)) + piece.slice(line);
+  });
+  if (saidKept.size > 4000) saidKept.clear();
+  saidKept.set(text, out);
+  return out;
+}
+// Whether a text holds what is looked for, as it is kept or as it is shown.
+const saidHolds = (text, find, decoder) => text.toLowerCase().includes(find.toLowerCase()) || said(text, decoder).toLowerCase().includes(find.toLowerCase());
+// What the log has in English for Bulgarian words looked for, a line each.
+function saidInLog(find) {
+  const q = find.trim().toLowerCase();
+  if (lang !== "bg" || q.length < 3 || !/[а-я]/.test(q)) return "";
+  const of = SAID.filter(([, bg]) => bg.toLowerCase().split(/\{\d\}/).some((p) => p.includes(q))).map(([en]) => saidParts(en).reduce((a, b) => (b.length > a.length ? b : a)).trim());
+  return [...new Set(of.filter((s) => s.length > 3))].join("\n");
+}
+// The kinds' names that are words, not a system's name.
+const KINDS_BG = { Voice: "Говор", Interference: "Смущение", Radar: "Радар", "Wideband data": "Широколентов модем", "4:3 code": "Код 4:3", TIME: "Точно време", FAX: "Радиофакс", Transcript: "Транскрипция",
+  "Serial modem": "Сериен модем", "DRM-type OFDM": "OFDM като DRM" };
+const TASKS_BG = { rtty: "RTTY (метеорологични и новинарски телетипи)", cw: "Морз (CW): станции и радиофарове", psk: "PSK31 и по-бързи", "110a": "MIL-STD-188-110A, сериен модем / STANAG 4415", "110-16tone": "MIL-STD-188-110 App A (16 тона)",
+  "110-39tone": "MIL-STD-188-110 App B (39 тона) / STANAG 4197", link11: "Link-11 (CLEW и SLEW)", chn2400: "Китайски pi/2-BPSK 2400 и MIL 8PSK 1627", f11: "Полски F11", chinese44: "Китайски 4+4", tur600: "FSK 600 Bd на турския флот",
+  hfdl: "HFDL (данни за самолети)", fax: "Метеорологичен факс (WEFAX)", drm: "Радиоразпръскване DRM", time: "Станции за точно време", unknown: "Всичко, което програмата не може да назове" };
+const kindName = (label) => (lang === "bg" && (KINDS_BG[label] || (/^4:3 code /.test(label) && label.replace("4:3 code", KINDS_BG["4:3 code"])) || (/^Voice (?:USB|LSB|AM)$/.test(label) && label.replace("Voice", KINDS_BG.Voice)))) || label || "";
+// (End of the decoders' sentences.)
+
 // --------------------------------------------------------------- log ----
 // Decoded text as HTML: "[picture NAME]" (a received radiofax) becomes
 // the picture, linked to itself at full size.
-function textHtml(text) {
-  return esc(text).replace(/\[picture ([A-Za-z0-9._-]+)\]/g, (m, name) => `<a class="pic" href="/pictures/${name}" target="_blank" rel="noopener"><img src="/pictures/${name}" alt="${esc(t("picture"))}" loading="lazy"></a>`);
+function textHtml(text, decoder) {
+  return esc(said(text, decoder)).replace(/\[picture ([A-Za-z0-9._-]+)\]/g, (m, name) => `<a class="pic" href="/pictures/${name}" target="_blank" rel="noopener"><img src="/pictures/${name}" alt="${esc(t("picture"))}" loading="lazy"></a>`);
 }
 function logLine(d) {
   const div = document.createElement("div");
-  div.innerHTML = `<span class="time">${fmtTime(d.utc)}</span> <span class="tag">${esc(d.decoder)}</span> ${fmtKhz(d.freq)} ${textHtml(d.text)}`;
+  div.innerHTML = `<span class="time">${fmtTime(d.utc)}</span> <span class="tag">${esc(kindName(d.decoder))}</span> ${fmtKhz(d.freq)} ${textHtml(d.text, d.decoder)}`;
   return div;
 }
 function clearForRun() {
@@ -4148,7 +4381,7 @@ function openSettings(section) {
   f.max_sessions.value = s.max_sessions ?? 48; f.give_up_seconds.value = s.give_up_seconds ?? 120; f.min_snr_db.value = s.min_snr_db ?? 0;
   f.measure_unknown.checked = s.measure_unknown !== false;
   const off = new Set(String(s.disabled_decoders || "").split(",").filter((x) => x));
-  $("sFamilies").innerHTML = FAMILIES.map((fam) => `<label><input type="checkbox" data-fam="${esc(fam)}" ${off.has(fam) ? "" : "checked"}> ${esc(fam)}</label>`).join("");
+  $("sFamilies").innerHTML = FAMILIES.map((fam) => `<label><input type="checkbox" data-fam="${esc(fam)}" ${off.has(fam) ? "" : "checked"}> ${esc(kindName(fam))}</label>`).join("");
   f.language.value = s.language || "";
   $("setTheme").innerHTML = ["", ...THEMES].map((v) => `<option value="${v}">${esc(t("th_" + (v || "auto")))}</option>`).join(""); $("setTheme").value = looks.theme;
   $("setWf").innerHTML = ["", ...Object.keys(WF)].map((v) => `<option value="${v}">${esc(t("wf_" + (v || "auto")))}</option>`).join(""); $("setWf").value = looks.wf;

@@ -65,6 +65,10 @@ class FaxDecoder {
   // True once the audio so far is taken for a fax (see above); then
   // linesPerMinute() is its rate.
   bool recognised() const;
+  // True for a minute after a start tone (300 or 675 Hz) was heard for two
+  // seconds, and once recognised: a fax begins, some 25 s before its lines
+  // can be told.
+  bool started() const;
   int linesPerMinute() const;
   // Lines of picture so far.
   int lines() const;

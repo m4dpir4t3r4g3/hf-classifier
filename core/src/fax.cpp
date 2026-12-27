@@ -170,6 +170,7 @@ struct FaxDecoder::Impl {
   // Tones: seconds in a row, and where the run began.
   int toneKind = 0, toneRun = 0;
   uint64_t toneStart = 0;
+  uint64_t startedUntil = 0;  // a start tone was heard: a fax is expected until then
   bool toneActed = false;
   std::vector<std::shared_ptr<FaxImage>> done;
 
@@ -244,6 +245,17 @@ struct FaxDecoder::Impl {
       v += 0.5 * (a * a + b * b);
     }
     return v > 0 ? c / v : 0;
+  }
+
+  // Whether what repeats with every line repeats as well with a whole
+  // fraction of it, and not half-way: a modem's rhythm that fits a line
+  // rate by chance (2026-11-17: 14 periods to a line of 90 a minute).
+  bool shortPeriod(uint64_t from, uint64_t to, double line, double c) const {
+    for (int k = 2; k <= 30; ++k) {
+      const double r = repeat(from, to, line / k);
+      if (r >= c - 0.05 && repeat(from, to, line / (2 * k)) <= r - 0.3) return true;
+    }
+    return false;
   }
 
   // How much of the last second is a tone of black and white alternating
@@ -411,7 +423,7 @@ struct FaxDecoder::Impl {
       if (toneRun >= 2 && !toneActed) {
         toneActed = true;
         if (toneKind == 450) complete(toneStart, to);
-        else ioc = toneKind == 675 ? 288 : 576;
+        else ioc = toneKind == 675 ? 288 : 576, startedUntil = to + static_cast<uint64_t>(60 * fs);
       }
       // The line rate, every 2 s over the last 20 s.
       const uint64_t window = static_cast<uint64_t>(20 * fs);
@@ -441,7 +453,7 @@ struct FaxDecoder::Impl {
             double off = repeat(a, to, 60.0 / kRates[k] * fs * 4.0 / 3.0);
             off = std::max(off, repeat(a, to, 60.0 / kRates[k] * fs / 3.0));
             off = std::max(off, repeat(a, to, 60.0 / kRates[k] * fs / 5.0));
-            if (c[k] - off >= 0.15 && (!recognised || kRates[k] == lpm)) {
+            if (c[k] - off >= 0.15 && (recognised ? kRates[k] == lpm : !shortPeriod(a, to, 60.0 / kRates[k] * fs, c[k]))) {
               if (!recognised) recognised = true, lpm = kRates[k];
               black = lo;
               white = hi;
@@ -498,6 +510,7 @@ void FaxDecoder::process(const float* audio, std::size_t n) {
 }
 
 bool FaxDecoder::recognised() const { return impl_->recognised; }
+bool FaxDecoder::started() const { return impl_->recognised || impl_->end() < impl_->startedUntil; }
 int FaxDecoder::linesPerMinute() const { return impl_->lpm; }
 int FaxDecoder::lines() const {
   const Impl& d = *impl_;

@@ -182,6 +182,32 @@ TEST(store_finds_text_in_capitals_or_not) {
   CHECK(s.decodes(q).empty());
 }
 
+TEST(store_finds_the_programs_sentences_by_other_words) {
+  // (The window looks for Bulgarian words in what the log has in English.)
+  Store s;
+  std::string err;
+  CHECK(s.open(":memory:", &err));
+  s.beginSession(1000, "t", 0, 0);
+  DecodeEvent d;
+  d.utc = 1010;
+  d.freqHz = 7e6;
+  for (const char* decoder : {"DSC", "CW", "PSK31", "RTTY 50/450", "Transcript"}) {
+    d.decoder = decoder;
+    d.text = "distress alert from 230145000: Man overboard";
+    s.putDecode(0, d);
+  }
+  Query q;
+  q.text = "\xD0\xB1\xD0\xBE\xD1\x80\xD0\xB4\xD0\xB0";  // "борда"
+  CHECK(s.decodes(q).empty());
+  q.also = "no information\nman overboard";
+  const auto found = s.decodes(q);
+  CHECK(found.size() == 1 && found[0].decoder == "DSC");  // not what stations sent
+  q.also = "no information\n\n";
+  CHECK(s.decodes(q).empty());
+  q.text = "overboard";
+  CHECK(s.decodes(q).size() == 5);
+}
+
 TEST(store_finds_the_emissions_with_text) {
   // (What a browser that connects again gets: every decoded emission's row.)
   Store s;

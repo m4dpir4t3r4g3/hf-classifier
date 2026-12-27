@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "hfc/pipeline.hpp"
+#include "demo_scene.hpp"
 #include "iq_scene.hpp"
 #include "navtex/synth.hpp"
 #include "test_framework.hpp"
@@ -122,6 +123,30 @@ TEST(the_users_sideband_decides) {
   const Heard plain = listen(sc);
   const EmissionFeatures* g = plain.at(10000);
   CHECK(g && g->voiceMode == "LSB" && !g->modeChosen);
+}
+
+TEST(voice_finder_hears_no_voice_in_a_radiofax) {
+  // A chart's lines come back as a voice's harmonics do, and its decoder can
+  // name it only some 28 s after its start tone: no voice before that either.
+  // The demo's part with the fax, begun at two moments.
+  const auto part = testing::demoScene()[1];
+  for (const std::size_t from : {std::size_t{13020}, std::size_t{36456}}) {
+    Pipeline p(Pipeline::Config{});
+    int voices = 0, faxes = 0;
+    p.setDecodeCallback([&](const DecodeEvent& d) {
+      voices += d.decoder == "Voice" || d.decoder == "AM";
+      faxes += d.decoder == "FAX";
+    });
+    p.configure(part.sampleRate, part.centreHz, kT0);
+    const std::size_t block = 3125, end = part.iq.size() / 2;
+    for (std::size_t i = from; i < end; i += block) {
+      p.process(part.iq.data() + 2 * i, std::min(block, end - i), kT0 + static_cast<double>(i - from) / part.sampleRate);
+      p.poll();
+    }
+    p.flush();
+    CHECK(voices == 0);
+    CHECK(faxes >= 1);
+  }
 }
 
 TEST(voice_finder_hears_no_voice_in_modems) {

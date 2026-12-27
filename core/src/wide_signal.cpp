@@ -1024,7 +1024,13 @@ struct WideSignalFinder::Impl {
     // wider) or a small part of it (a pulse). Over-the-horizon radars work
     // at HF.
     const bool sure = r.split >= 0.8 && r.agree >= 0.8;
-    const bool continuous = sweep >= 0.5 * r.foldMs && std::fabs(r.slope) * 7.9 <= r.foldMs && r.share <= 0.35 && r.gain >= 1.3 &&
+    // (Less than 10 kHz of it: its lower and upper slices alike. Two signals
+    // side by side that come back after the same time, a DSC call's 100 Bd
+    // beside the 300 Hz start tone of a radiofax, line up along some slope
+    // too: 0.1 at most, where the narrow radars recorded have 0.7 and more.
+    // A wide one can be split by the path, and is let through.)
+    const bool whole = r.widthKhz >= 10 || r.split >= 0.4;
+    const bool continuous = whole && sweep >= 0.5 * r.foldMs && std::fabs(r.slope) * 7.9 <= r.foldMs && r.share <= 0.35 && r.gain >= 1.3 &&
                             r.agree >= 0.4 && (r.widthKhz >= 6 || (sure && r.snr >= 60)) && r.contrast >= (sure && r.gain >= 2 ? 1.15 : 1.3);
     const bool pulsed = sweep >= 0.6 && sweep <= 0.26 * r.foldMs && r.share <= 0.15 && r.snr >= 12 && r.widthKhz >= 6 && r.contrast >= 1.3 &&
                         (r.agree >= 0.75 || r.contrast >= 10) && (r.gain >= 1.3 || (r.gain >= 1.08 && r.contrast >= 8 && sure)) &&

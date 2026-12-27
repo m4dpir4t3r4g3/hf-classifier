@@ -8,7 +8,7 @@ PSK, DSC, HFDL, radiofax, SSTV, time signals, FT8/FT4, WSPR) and classifies the 
 government HF modems), with measured parameters and a confidence for every
 label. Passive reception only; no decryption.
 
-**Version 0.9.3, a preview** ([CHANGELOG.md](CHANGELOG.md)). It has been used
+**Version 0.9.4, a preview** ([CHANGELOG.md](CHANGELOG.md)). It has been used
 for over two weeks with a real SDRconnect (the desktop program) and RSPduo on one
 PC, receiving without loss, and decodes Morse there live. FT8/FT4 and OOK
 on the air are not yet confirmed there (on that PC's recordings a clock a
@@ -204,7 +204,7 @@ depend on it.
 системи, на 8,400 MHz).
 Щракнете излъчване, за да видите измереното, с какво е съвместимо и
 мнението на модела. Демонстрацията пише в отделен дневник (`demo.db`) на
-порт 8074. Версия 0.9.3 е предварителна: използвана е над две седмици с истински
+порт 8074. Версия 0.9.4 е предварителна: използвана е над две седмици с истински
 SDRconnect (с прозорец) и RSPduo на един компютър без загуба на сигнал и
 там декодира Морз на живо. FT8/FT4 и OOK в ефир там още не са потвърдени
 (в записите от този компютър FT8/FT4 не се декодираше заради часовник,
@@ -222,7 +222,7 @@ SDRconnect (с прозорец) и RSPduo на един компютър без
 горната част на прозореца винаги казва какво става с връзката и какво да
 направите.
 
-В прозореца: водопад с лента на излъчванията над него (зелено — декодирано,
+В прозореца: водопад с лента на излъчванията над него (зелено — разпознато,
 оранжево — неразпознато), таблица на излъчванията с търсене и филтри,
 подробности за избраното излъчване с бутон „Слушай в SDRconnect“, който
 настройва демодулацията, филтъра и честотата на SDRconnect, и декодирания
@@ -434,7 +434,7 @@ hf_classifier --play rec.sigmf-meta --open # a recording instead of SDRconnect
 The window is http://127.0.0.1:8073/. It follows SDRconnect: tune there as
 usual, and the classifier follows the new centre frequency and sample rate.
 The emission lane above the waterfall shows what is on the air now: green
-for decoded, orange for not (yet) identified. Clicking an emission and
+for recognised (with or without text), orange for not (yet) identified. Clicking an emission and
 pressing *Listen in SDRconnect* sets SDRconnect's demodulator, filter and
 VFO to it. The log (`hf_classifier.db`, SQLite) keeps every emission and
 decode across runs. *Search the log* and *Export* query it with the filters
