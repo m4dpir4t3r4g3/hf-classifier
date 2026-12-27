@@ -21,7 +21,7 @@ Fixed
   as a voice's harmonics do, and its decoder can name it only half a minute
   after it began. Now no voice is looked for there from the start tone on,
   and one found earlier is dropped when the fax or an SSTV picture is
-  recognised.
+  recognised. The same goes for Akula, whose bursts could pass for a voice.
 - **Two narrow signals side by side are no longer taken for a radar** when
   they come back after the same time by chance, as a DSC call beside a
   radiofax's start tone did in the demo.

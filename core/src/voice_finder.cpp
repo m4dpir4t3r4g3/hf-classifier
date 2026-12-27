@@ -106,7 +106,7 @@ struct VoiceFinder::Impl {
   std::vector<double> loud;         // per block
   std::vector<char> taken;          // per block
   std::vector<char> live[2];        // per block, for dials in it
-  std::vector<std::pair<double, double>> takenHz, picturesHz;
+  std::vector<std::pair<double, double>> takenHz, notVoiceHz;
   std::vector<VoiceFinder::Chosen> chosen;
   bool first = true;
   std::vector<float> best[2], out[2];
@@ -175,7 +175,7 @@ struct VoiceFinder::Impl {
     // (The edges of the band, where the receiver's filter falls off, too.)
     const std::size_t edge = static_cast<std::size_t>(0.04 * static_cast<double>(n)) / kBlock;
     for (std::size_t b = 0; b < taken.size(); ++b) taken[b] = b < edge || b + edge + 1 >= taken.size();
-    for (const auto* ranges : {&takenHz, &picturesHz})
+    for (const auto* ranges : {&takenHz, &notVoiceHz})
       for (const auto& [lo, hi] : *ranges) {
         const long a = std::max(0L, static_cast<long>(binOf(lo)) / static_cast<long>(kBlock));
         const long b = std::min(static_cast<long>(taken.size()) - 1, static_cast<long>(binOf(hi)) / static_cast<long>(kBlock));
@@ -183,11 +183,11 @@ struct VoiceFinder::Impl {
       }
   }
 
-  // What was taken for a voice where a picture is being received: its dial
-  // in the picture, or the middle of its sideband.
-  void dropPictures() {
+  // What was taken for a voice where a decoder knows something else: its
+  // dial there, or the middle of its sideband.
+  void dropNotVoice() {
     auto in = [this](double hz) {
-      return std::any_of(picturesHz.begin(), picturesHz.end(), [&](const auto& r) { return hz >= r.first && hz <= r.second; });
+      return std::any_of(notVoiceHz.begin(), notVoiceHz.end(), [&](const auto& r) { return hz >= r.first && hz <= r.second; });
     };
     trials.erase(std::remove_if(trials.begin(), trials.end(), [&](const Trial& t) { return in(t.hz) || in(t.hz + (t.side == 0 ? 1450.0 : -1450.0)); }), trials.end());
     stations.erase(std::remove_if(stations.begin(), stations.end(), [&](const VoiceStation& v) { return in(v.dialHz) || in(0.5 * (v.loHz + v.hiHz)); }), stations.end());
@@ -684,11 +684,11 @@ void VoiceFinder::setTaken(std::vector<std::pair<double, double>> ranges) {
   impl_->markTaken();
 }
 
-void VoiceFinder::setPictures(std::vector<std::pair<double, double>> ranges) {
-  if (ranges == impl_->picturesHz) return;
-  impl_->picturesHz = std::move(ranges);
+void VoiceFinder::setNotVoice(std::vector<std::pair<double, double>> ranges) {
+  if (ranges == impl_->notVoiceHz) return;
+  impl_->notVoiceHz = std::move(ranges);
   impl_->markTaken();
-  impl_->dropPictures();
+  impl_->dropNotVoice();
 }
 
 void VoiceFinder::setChosen(std::vector<Chosen> sides) { impl_->chosen = std::move(sides); }

@@ -90,9 +90,9 @@ class VoiceFinder {
   void setCentre(double hz);
   // RF ranges where no voice is to be looked for: the modems and radars known.
   void setTaken(std::vector<std::pair<double, double>> ranges);
-  // ... and the radiofaxes and SSTV pictures being received: a station found
-  // in one is dropped.
-  void setPictures(std::vector<std::pair<double, double>> ranges);
+  // ... and what a decoder knows to be something else (a radiofax, an SSTV
+  // picture, Akula's bursts): a station found in one is dropped.
+  void setNotVoice(std::vector<std::pair<double, double>> ranges);
   // Sidebands the user set: a voice whose band's middle is in such a range
   // is looked for on that side.
   struct Chosen {

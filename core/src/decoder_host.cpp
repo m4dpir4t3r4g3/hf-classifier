@@ -2239,7 +2239,7 @@ void DecoderHost::runPending() {
     tlJob = nullptr;
   });
   noteTelegraphs();
-  notePictures();
+  noteNotVoice();
   inside_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   for (JobOutput& o : out) {
     for (const auto& [k, v] : o.busy) busy_[k] += v;
@@ -3126,11 +3126,20 @@ std::vector<WideSignal> DecoderHost::telegraphs() const {
   return out;
 }
 
-void DecoderHost::notePictures() {
-  pictures_.clear();
+void DecoderHost::noteNotVoice() {
+  notVoice_.clear();
   for (const auto& [id, s] : sessions_)
     if (std::any_of(s->candidates.begin(), s->candidates.end(), [](const auto& c) { return c->receivesPicture(); }))
-      pictures_.emplace_back(s->channelHz - 1200.0, s->channelHz + 1200.0);
+      notVoice_.emplace_back(s->channelHz - 1200.0, s->channelHz + 1200.0);
+    else if (s->winner && s->winner->name == "Akula") akulaAt_[std::lround(s->channelHz / 1000.0)] = nowUtc_;
+  for (auto it = akulaAt_.begin(); it != akulaAt_.end();) {
+    if (std::fabs(nowUtc_ - it->second) > 90.0) {
+      it = akulaAt_.erase(it);
+      continue;
+    }
+    notVoice_.emplace_back(1000.0 * static_cast<double>(it->first) - 1200.0, 1000.0 * static_cast<double>(it->first) + 1200.0);
+    ++it;
+  }
 }
 
 void DecoderHost::noteTelegraphs() {

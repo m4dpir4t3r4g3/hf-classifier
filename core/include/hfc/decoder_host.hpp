@@ -270,9 +270,10 @@ class DecoderHost {
   // The telegraphs (F1B: two tones keyed in turn) its sessions' meters have
   // recognised, for the detector to follow as one signal each.
   std::vector<WideSignal> telegraphs() const;
-  // RF ranges of the radiofaxes (from their start tones on) and SSTV
-  // pictures being received.
-  const std::vector<std::pair<double, double>>& pictures() const { return pictures_; }
+  // RF ranges where no voice is to be looked for: the radiofaxes (from their
+  // start tones on) and SSTV pictures being received, and where Akula was
+  // recognised in the last 90 s (it comes in bursts).
+  const std::vector<std::pair<double, double>>& notVoice() const { return notVoice_; }
   // RF ranges of the FT8/FT4 sub-bands being decoded.
   struct Band {
     double dialHz;
@@ -446,8 +447,9 @@ class DecoderHost {
   std::vector<KnownTelegraph> telegraphs_;
   uint64_t nextTelegraph_ = 1;
   void noteTelegraphs();
-  void notePictures();
-  std::vector<std::pair<double, double>> pictures_;
+  void noteNotVoice();
+  std::vector<std::pair<double, double>> notVoice_;
+  std::map<long, double> akulaAt_;  // channel in kHz: last recognised there (UTC)
   bool becomeTelegraphic(Session& s);
   // Labels a telegraph's emission "F1B" with its rate and shift, until a
   // decoder reads it; said again when one that idled begins to send.

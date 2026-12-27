@@ -302,7 +302,7 @@ void Pipeline::tellDetector() {
 }
 
 // No voice in the modems and radars known, in the pictures (radiofax, SSTV)
-// being received, nor in the FT8, FT4 and WSPR sub-bands (their many tones
+@@
 // fit one now and then).
 void Pipeline::tellVoiceFinder() {
   if (!voice_) return;
@@ -319,9 +319,10 @@ void Pipeline::tellVoiceFinder() {
   if (det_)
     for (const auto& h : det_->hums()) taken.push_back(h);
   voice_->setTaken(std::move(taken));
-  // (The lines of a picture come back as a voice's harmonics do; one taken
-  // for a voice before its decoder knew it is no voice any more.)
-  if (host_) voice_->setPictures(host_->pictures());
+  // (The lines of a picture come back as a voice's harmonics do, and so do
+  // Akula's bursts; one taken for a voice before its decoder knew it is no
+  // voice any more.)
+  if (host_) voice_->setNotVoice(host_->notVoice());
   // The sidebands the user set for stretches wider than one voice ("Voice LSB"
   // from 3600 to 3800 kHz): the finder prefers them there.
   std::vector<VoiceFinder::Chosen> chosen;
