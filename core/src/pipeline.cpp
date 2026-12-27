@@ -302,8 +302,8 @@ void Pipeline::tellDetector() {
 }
 
 // No voice in the modems and radars known, in the pictures (radiofax, SSTV)
-@@
-// fit one now and then).
+// being received, where Akula's bursts are, nor in the FT8, FT4 and WSPR
+// sub-bands (their many tones fit one now and then).
 void Pipeline::tellVoiceFinder() {
   if (!voice_) return;
   std::vector<std::pair<double, double>> taken;
