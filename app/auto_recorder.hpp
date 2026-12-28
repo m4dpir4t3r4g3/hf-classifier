@@ -122,6 +122,10 @@ class AutoRecordShared {
   mutable double seen_ = 0;  // the newest signal time heard of
   std::deque<File> files_;  // kept, oldest first
   uint64_t usedBytes_ = 0;
+  // While configure() reads the folder: what was kept and deleted meanwhile.
+  int reading_ = 0;
+  std::vector<File> keptMeanwhile_;
+  std::vector<std::string> goneMeanwhile_;
   std::deque<double> keptAt_;  // signal times of those kept (the last hour's count)
   struct Recent {
     double hz, widthHz, utc;

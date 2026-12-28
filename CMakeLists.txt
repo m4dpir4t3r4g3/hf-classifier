@@ -241,6 +241,11 @@ if(WIN32)
   target_link_libraries(hfc_app PUBLIC version dbghelp)  # file versions, for the diagnostic report; crash dumps
 endif()
 
+if(HFC_BUILD_TOOLS OR HFC_BUILD_TESTS)
+  # (The tests start it in place of SDRconnect_headless.)
+  add_executable(fake_sdrconnect tools/fake_sdrconnect.cpp)
+  target_link_libraries(fake_sdrconnect PRIVATE hfc_testing)
+endif()
 if(HFC_BUILD_TOOLS)
   add_executable(hf_classifier app/main.cpp)
   target_link_libraries(hf_classifier PRIVATE hfc_app)
@@ -281,8 +286,6 @@ if(HFC_BUILD_TOOLS)
   target_link_libraries(hfc_cw PRIVATE hfc_testing)
   add_executable(hfc_transcribe tools/hfc_transcribe.cpp)
   target_link_libraries(hfc_transcribe PRIVATE hfc_transcriber hfc_testing)
-  add_executable(fake_sdrconnect tools/fake_sdrconnect.cpp)
-  target_link_libraries(fake_sdrconnect PRIVATE hfc_testing)
   if(WIN32)
     # The installer (installer/setup.nsi), with NSIS:
     #   cmake --build build --config Release --target installer
@@ -318,11 +321,9 @@ if(HFC_BUILD_TESTS)
                  tests/test_run.cpp tests/test_features.cpp
                  tests/test_catalogue.cpp tests/test_frequency_list.cpp tests/test_dsc.cpp tests/test_hfdl.cpp tests/test_fax.cpp tests/test_sstv.cpp tests/test_timesig.cpp tests/test_wspr.cpp tests/test_drm.cpp tests/test_policy.cpp tests/test_akula.cpp tests/test_ale3g.cpp tests/test_voice.cpp tests/test_voice_clean.cpp tests/test_cw.cpp tests/test_transcriber.cpp tests/test_constant_weight.cpp tests/test_serial_modem.cpp tests/test_stanag4285.cpp tests/test_interference.cpp tests/test_family_model.cpp tests/test_diagnostics.cpp tests/test_wide_signal.cpp tests/test_traffic_log.cpp tests/test_telegraph.cpp tests/test_fine_history.cpp tests/test_voice_finder.cpp tests/test_ale_finder.cpp)
   target_link_libraries(hfc_tests PRIVATE hfc_testing hfc_app)
-  if(TARGET fake_sdrconnect)
-    # Started by the tests in place of SDRconnect_headless.
-    add_dependencies(hfc_tests fake_sdrconnect)
-    target_compile_definitions(hfc_tests PRIVATE HFC_FAKE_SDRCONNECT="$<TARGET_FILE:fake_sdrconnect>")
-  endif()
+  # Started by the tests in place of SDRconnect_headless.
+  add_dependencies(hfc_tests fake_sdrconnect)
+  target_compile_definitions(hfc_tests PRIVATE HFC_FAKE_SDRCONNECT="$<TARGET_FILE:fake_sdrconnect>")
   add_test(NAME hfc_tests COMMAND hfc_tests)
   # The Excel files are made by the window's page: tested where
   # there is something to run its code.
@@ -331,5 +332,7 @@ if(HFC_BUILD_TESTS)
     add_test(NAME workbook COMMAND ${HFC_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_workbook.mjs)
     # So are the decoders' sentences put in Bulgarian.
     add_test(NAME said COMMAND ${HFC_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_said.mjs)
+    # And that what a window left open for days keeps stays small.
+    add_test(NAME page COMMAND ${HFC_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_page.mjs)
   endif()
 endif()

@@ -68,6 +68,21 @@ TEST(stanag4285_finds_its_mode_by_decoding) {
   }
 }
 
+// 2400 bps with the long interleaver is the mode nearest to being missed (the
+// next one's code words agree almost as well): over ten draws of its data and
+// noise it may at times be left unnamed, and never be given another's name.
+TEST(stanag4285_nearest_mode_over_many_draws) {
+  int found = 0, wrong = 0;
+  for (unsigned seed = 1000; seed < 11000; seed += 1000) {
+    const auto m = demodulate(transmission(stanag4285Symbols(3, true, 1, 140, seed), 0, HfChannel::awgn(), 15, seed));
+    const bool right = m.rate == "2400 bps" && m.interleave == "long interleave";
+    found += m.found() && right;
+    wrong += m.found() && !right;
+  }
+  std::printf("    named %d of 10, wrongly %d\n", found, wrong);
+  CHECK(found >= 5 && wrong == 0);
+}
+
 TEST(stanag4285_gives_no_mode_to_what_is_not_coded) {
   // STANAG 4285's frames with random 8-PSK data (as 3600 bps sends it,
   // uncoded): the constellation, no coded mode. And 2400 Bd 8-PSK with no

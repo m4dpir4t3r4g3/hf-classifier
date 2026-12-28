@@ -110,12 +110,15 @@ class SdrconnectSource {
   };
 
   ClassifierApp& app_;
-  sdrconnect::Client client_;
+  // Read by the client's reader thread: before client_, to outlive it. want_
+  // is set in run() before it first connects.
   bool want_[2] = {true, false};
+  std::mutex probeLevelsMu_;  // held while *probeLevels_ is used, and to clear it
+  std::atomic<ProbeLevels*> probeLevels_{nullptr};  // set while measuring: IQ goes there, not to the app
+  sdrconnect::Client client_;
   std::atomic<bool> audioOn_{false};  // the audio stream, for a transcription
   ChildProcess headless_;
   std::string lastState_;
-  std::atomic<ProbeLevels*> probeLevels_{nullptr};  // set while measuring: IQ goes there, not to the app
   std::mutex probeMu_;
   std::condition_variable probeCv_;
   ProbeJob* job_ = nullptr;

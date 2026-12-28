@@ -264,7 +264,6 @@ TEST(settings_dialog_commands_reach_the_runner) {
   std::remove(path.c_str());
 }
 
-#ifdef HFC_FAKE_SDRCONNECT
 TEST(source_starts_a_headless_sdrconnect_and_stops_it_again) {
   // Nothing answers; the "headless SDRconnect" (here the fake, which takes
   // the same --websocket_port option) is started, the program connects to
@@ -292,4 +291,3 @@ TEST(source_starts_a_headless_sdrconnect_and_stops_it_again) {
   CHECK(!s.connect("127.0.0.1", opt.port, 1000, nullptr));
   app.stop();
 }
-#endif

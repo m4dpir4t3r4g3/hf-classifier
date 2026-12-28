@@ -63,8 +63,9 @@ bool unchunk(std::string& body) {
 
 }  // namespace
 
-HttpResult httpGet(const std::string& url, int timeoutMs, std::size_t maxBytes) {
+HttpResult httpGet(const std::string& url, int timeoutMs, std::size_t maxBytes, const std::atomic<bool>* stop) {
   HttpResult r;
+  auto stopped = [stop] { return stop && *stop; };
   std::string current = url;
   for (int hop = 0; hop < 4; ++hop) {
     r.finalUrl = current;
@@ -73,8 +74,8 @@ HttpResult httpGet(const std::string& url, int timeoutMs, std::size_t maxBytes) 
     if (!splitUrl(current, host, port, path, r.error)) return r;
     TcpSocket s;
     std::string err;
-    if (!s.connect(host, port, timeoutMs, &err)) {
-      r.error = "cannot_connect: " + err;
+    if (!s.connect(host, port, timeoutMs, &err, stop)) {
+      r.error = stopped() ? "stopped" : "cannot_connect: " + err;
       return r;
     }
     s.setRecvTimeout(timeoutMs);
@@ -87,7 +88,13 @@ HttpResult httpGet(const std::string& url, int timeoutMs, std::size_t maxBytes) 
     std::string data;
     char buf[16384];
     for (;;) {
-      const long n = s.recvSome(buf, sizeof buf);
+      int ready = 0;
+      for (int left = timeoutMs; ready == 0 && left > 0 && !stopped(); left -= 100) ready = s.waitReadable(std::min(left, 100));
+      if (stopped()) {
+        r.error = "stopped";
+        return r;
+      }
+      const long n = ready > 0 ? s.recvSome(buf, sizeof buf) : 0;
       if (n <= 0) break;
       data.append(buf, static_cast<std::size_t>(n));
       if (data.size() > maxBytes + 65536) {

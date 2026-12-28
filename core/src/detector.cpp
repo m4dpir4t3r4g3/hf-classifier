@@ -1333,7 +1333,11 @@ void Detector::addLineSegments(double utc) {
     for (const LineRow& x : row)
       if (l.bin >= static_cast<long>(x.lo) + 4 && l.bin + 4 < static_cast<long>(x.lo + x.over.size())) r = &x;
     if (!r) continue;  // (the modem has gone: the station is seen without it)
-    auto over = [&](long k) { return r->over[static_cast<std::size_t>(k - static_cast<long>(r->lo))]; };
+    // (Beside its strongest bin the line may reach the end of what was measured.)
+    auto over = [&](long k) {
+      const long i = k - static_cast<long>(r->lo);
+      return i >= 0 && i < static_cast<long>(r->over.size()) ? r->over[static_cast<std::size_t>(i)] : 0.0f;
+    };
     long peak = l.bin;
     for (long k = l.bin - 1; k <= l.bin + 1; ++k)
       if (over(k) > over(peak)) peak = k;

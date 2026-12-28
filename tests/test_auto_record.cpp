@@ -9,6 +9,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "auto_recorder.hpp"
@@ -212,6 +213,38 @@ TEST(auto_record_keeps_what_fits_and_deletes_the_rest) {
   CHECK(contains(st, "\"type\":\"autorecord\"") && contains(st, "\"kept\":1") && contains(st, "\"running\":0") &&
         !contains(st, "\"dropped\":0") && contains(st, "\"now\":[]"));
   app.stop();
+  fs::remove_all(dir);
+}
+
+// New rules while recordings end: each file kept is counted, and once.
+TEST(auto_record_counts_files_kept_while_the_rules_change) {
+  const fs::path dir = freshFolder("hfc_auto_");
+  AutoRecordShared shared;
+  AutoRecordRules rules;
+  rules.on = true;
+  rules.maxMegabytes = 1000;
+  rules.perHour = 0;
+  // Files already there make the folder's reading long enough to meet.
+  for (int i = 0; i < 300; ++i) std::ofstream(dir / ("2025_" + std::to_string(i) + ".sigmf-data")) << "x";
+  shared.configure(rules, dir.u8string());
+  int kept = 0, wrong = 0;
+  for (int round = 0; round < 60; ++round) {
+    std::thread ends([&] {
+      for (int i = 0; i < 8; ++i, ++kept) {
+        const std::string base = (dir / ("2026_" + std::to_string(kept))).u8string();
+        { std::ofstream f(fs::u8path(base + ".sigmf-data"), std::ios::binary); f << std::string(100000, 'x'); }
+        shared.began();
+        shared.ended(true, base, 100000, 1000.0 + kept, 7e6, 100, 1, "x");
+      }
+    });
+    shared.configure(rules, dir.u8string());
+    ends.join();
+    char used[40];
+    std::snprintf(used, sizeof(used), "\"used_mb\":%.1f,", kept * 0.1);
+    if (!contains(shared.json(), used)) ++wrong;
+  }
+  if (wrong) std::printf("%d of 60 counts wrong\n", wrong);
+  CHECK(wrong == 0);
   fs::remove_all(dir);
 }
 

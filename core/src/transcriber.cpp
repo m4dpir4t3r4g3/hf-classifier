@@ -538,6 +538,15 @@ void Transcriber::stop(bool discard) {
   d.worker.join();
 }
 
+void Transcriber::abort() {
+  Impl& d = *impl_;
+  std::lock_guard<std::mutex> l(d.m);
+  d.stopping = true;
+  d.abort = true;
+  d.queue.clear();
+  d.cv.notify_all();
+}
+
 bool Transcriber::running() const {
   std::lock_guard<std::mutex> l(impl_->m);
   return impl_->running;

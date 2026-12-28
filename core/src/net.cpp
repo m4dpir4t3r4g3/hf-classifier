@@ -1,5 +1,6 @@
 #include "hfc/net.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #ifdef _WIN32
@@ -109,7 +110,8 @@ TcpSocket& TcpSocket::operator=(TcpSocket&& o) noexcept {
   return *this;
 }
 
-bool TcpSocket::connect(const std::string& host, uint16_t port, int timeoutMs, std::string* error) {
+bool TcpSocket::connect(const std::string& host, uint16_t port, int timeoutMs, std::string* error,
+                        const std::atomic<bool>* stop) {
   ensureNet();
   close();
   addrinfo hints{};
@@ -123,7 +125,7 @@ bool TcpSocket::connect(const std::string& host, uint16_t port, int timeoutMs, s
     return false;
   }
   std::string lastErr = "no address for " + host;
-  for (addrinfo* a = list; a; a = a->ai_next) {
+  for (addrinfo* a = list; a && !(stop && *stop); a = a->ai_next) {
     RawSocket s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (s == kRawInvalid) continue;
     // Non-blocking connect, so that an unreachable host times out quickly.
@@ -131,7 +133,11 @@ bool TcpSocket::connect(const std::string& host, uint16_t port, int timeoutMs, s
     int r = ::connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen));
     bool ok = r == 0;
     if (!ok && wouldBlock(lastError())) {
-      if (waitConnected(s, timeoutMs) > 0) {
+      int ready = 0;
+      if (!stop) ready = waitConnected(s, timeoutMs);
+      for (int left = timeoutMs; stop && !*stop && ready == 0 && left > 0; left -= 100)
+        ready = waitConnected(s, std::min(left, 100));
+      if (ready > 0) {
         int soErr = 0;
         socklen_t len = sizeof(soErr);
         getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &len);
@@ -197,6 +203,19 @@ void TcpSocket::setRecvTimeout(int ms) {
 #endif
 }
 
+void TcpSocket::setSendTimeout(int ms) {
+  if (!valid()) return;
+#ifdef _WIN32
+  DWORD v = static_cast<DWORD>(ms);
+  setsockopt(raw(fd_), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&v), sizeof(v));
+#else
+  timeval tv{};
+  tv.tv_sec = ms / 1000;
+  tv.tv_usec = (ms % 1000) * 1000;
+  setsockopt(raw(fd_), SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+}
+
 int TcpSocket::waitReadable(int ms) {
   if (!valid()) return -1;
 #ifdef _WIN32
@@ -221,6 +240,9 @@ void TcpSocket::shutdown() {
   if (!valid()) return;
 #ifdef _WIN32
   ::shutdown(raw(fd_), SD_BOTH);
+  // On Windows that does not end a send already waiting for a peer that does
+  // not read: it is cancelled.
+  CancelIoEx(reinterpret_cast<HANDLE>(raw(fd_)), nullptr);
 #else
   ::shutdown(raw(fd_), SHUT_RDWR);
 #endif

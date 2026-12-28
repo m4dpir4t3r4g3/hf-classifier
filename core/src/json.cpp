@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "hfc/utf8.hpp"
+
 namespace hfc {
 
 namespace {
@@ -64,6 +66,8 @@ class Reader {
             i_ += 2;
             if (!hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return fail("bad surrogate pair");
             cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+          } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            return fail("lone surrogate");
           }
           appendUtf8(out, cp);
           break;
@@ -241,6 +245,7 @@ std::string jsonField(const std::vector<JsonField>& fields, const std::string& k
 }
 
 std::string jsonQuote(const std::string& text) {
+  if (!validUtf8(text)) return jsonQuote(mendUtf8(text));
   std::string out = "\"";
   for (const char ch : text) {
     const auto c = static_cast<unsigned char>(ch);

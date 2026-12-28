@@ -462,7 +462,9 @@ struct FaxDecoder::Impl {
           }
         }
       }
-      if (static_cast<double>(end() - pictureStart) > kMaxSeconds * fs) complete(end(), end());
+      // (Up to `to`, not end(): what is analysed next must still be there,
+      // and begin at a whole second.)
+      if (static_cast<double>(to - pictureStart) > kMaxSeconds * fs) complete(to, to);
     }
   }
 };

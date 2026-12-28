@@ -234,6 +234,7 @@ class DecoderHost {
     // left, with why: 'g' given up, 'i' stopped by the user, 'm' measured,
     // no decoder for them.
     std::vector<std::pair<uint64_t, char>> leftRecent;
+    std::size_t leftKept = 0;  // remembered one by one (those on the air of late)
   };
   Usage usage() const;
   using UtcFn = std::function<double(uint64_t inputSample)>;
@@ -384,7 +385,11 @@ class DecoderHost {
   double inside_ = 0;
   double lastEnforce_ = -1;
   double nowUtc_ = -1;  // the latest time an emission was seen (stream time)  // stream time of the last enforce()
-  std::map<uint64_t, char> left_;  // 'g' given up, 'i' ignored, 'm' measured, no decoder for it
+  // 'g' given up, 'i' ignored, 'm' measured, no decoder for it. Forgotten with
+  // the emission (active_), and only counted then.
+  std::map<uint64_t, char> left_;
+  std::map<char, int> leftBefore_;
+  void forgetLeft(uint64_t id);
   // Ends sessions that the policy no longer wants (given up, disabled).
   void enforce();
   // Removes the session's decoders of families switched off.

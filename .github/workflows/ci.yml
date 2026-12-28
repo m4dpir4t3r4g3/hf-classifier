@@ -27,12 +27,23 @@ concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
+# Only the release job may write to the repository.
+permissions:
+  contents: read
+
+# The actions are named by their commits: a version tag can be moved to other
+# code, and the release job publishes what they hand it.
 jobs:
   linux:
     name: Core, tools and tests (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: A release is made from main or a version tag only
+        if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "A release was asked for from $GITHUB_REF: start the run on main."
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: The installer script is UTF-8 with its byte order mark
         # Without the mark makensis on Windows reads the system's ANSI code
         # page, and the Bulgarian texts come out as garbage.
@@ -76,7 +87,7 @@ jobs:
     if: (github.event_name == 'workflow_dispatch' && (inputs.full || inputs.release)) || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: ThreadSanitizer
         run: |
           cmake -S . -B tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -g" -DHFC_BUILD_TOOLS=OFF
@@ -94,12 +105,13 @@ jobs:
     if: (github.event_name == 'workflow_dispatch' && (inputs.full || inputs.release)) || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: NSIS
+        # Part of GitHub's Windows image: nothing is downloaded for it.
         shell: pwsh
         run: |
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
-              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { throw "NSIS is not in the runner's image" }
       - name: Voice transcription models (the installer's optional component)
         # Too big for the repository: Whisper small quantised to 8 bits
         # (MIT, ggerganov/whisper.cpp) and Silero VAD (MIT, ggml-org), as
@@ -206,7 +218,7 @@ jobs:
             if (Test-Path $f) { throw "left after uninstall: $f" }
           }
           if (-not (Test-Path "$env:LOCALAPPDATA\HF Classifier\hf_classifier.log")) { throw "the user's data was removed" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: sdrconnect-classifier-windows-x64
           path: |
@@ -227,8 +239,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: sdrconnect-classifier-windows-x64
           path: dist

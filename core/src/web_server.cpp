@@ -6,6 +6,7 @@
 #include <chrono>
 #include <deque>
 
+#include "hfc/utf8.hpp"
 #include "hfc/websocket.hpp"
 
 namespace hfc {
@@ -15,6 +16,8 @@ namespace {
 constexpr std::size_t kMaxQueued = 64;     // messages per client before droppable ones are dropped
 constexpr std::size_t kMaxQueuedAll = 4096; // ... and before a client that does not read is disconnected
 constexpr std::size_t kMaxConnections = 64; // threads: connections beyond this are dropped
+constexpr std::size_t kMaxMessage = 1 << 20; // from a browser: commands, the largest a radio log entry
+constexpr int kSendTimeoutMs = 15000;       // a browser that takes nothing for this long is let go
 constexpr int kHeaderTimeoutMs = 5000;      // for the whole request header, not for each read
 
 std::string lower(std::string s) {
@@ -73,6 +76,9 @@ void sendResponse(TcpSocket& sock, const HttpResponse& r) {
   sock.sendAll(head.data(), head.size());
   if (!r.body.empty()) sock.sendAll(r.body.data(), r.body.size());
 }
+
+// A browser closes the connection at a text that is not UTF-8.
+std::string sendable(const std::string& text) { return validUtf8(text) ? text : mendUtf8(text); }
 
 }  // namespace
 
@@ -191,6 +197,7 @@ void WebServer::serve(TcpSocket sock) {
   const std::string early = header.substr(headerEnd);  // a WebSocket's first frames, if sent at once
   header.resize(headerEnd);
   sock.setRecvTimeout(0);
+  sock.setSendTimeout(kSendTimeoutMs);
 
   // Only pages asked for by this machine's browser under this server's own
   // name: a Host other than localhost / 127.0.0.1 (DNS rebinding) or a
@@ -273,6 +280,7 @@ void WebServer::serve(TcpSocket sock) {
 void WebServer::runWebSocket(TcpSocket sock, const std::string& header, const std::string& early) {
   auto c = std::make_shared<Client>();
   c->ws = std::make_shared<WebSocket>();
+  c->ws->setMaxMessage(kMaxMessage);
   if (!c->ws->acceptUpgrade(std::move(sock), header, nullptr, early)) return;
   int id;
   {
@@ -331,7 +339,9 @@ void WebServer::enqueue(const std::shared_ptr<Client>& c, const std::shared_ptr<
       c->q.push_back({data, binary});
     }
   }
-  if (tooSlow) c->ws->shutdown();
+  // Not shutdown(): that waits for the send in progress, and this thread (a
+  // receiver's) holds mu_. The client's own thread cleans up.
+  if (tooSlow) c->ws->abort();
   c->cv.notify_all();
 }
 
@@ -340,7 +350,7 @@ void WebServer::broadcastText(const std::string& text, bool droppable) {
     std::lock_guard<std::mutex> l(mu_);
     if (clients_.empty()) return;
   }
-  const auto data = std::make_shared<const std::string>(text);
+  const auto data = std::make_shared<const std::string>(sendable(text));
   std::lock_guard<std::mutex> l(mu_);
   for (auto& [id, c] : clients_) enqueue(c, data, false, droppable);
 }
@@ -358,7 +368,7 @@ void WebServer::broadcastBinary(const std::vector<uint8_t>& bytes, bool droppabl
 void WebServer::sendText(int client, const std::string& text) {
   std::lock_guard<std::mutex> l(mu_);
   auto it = clients_.find(client);
-  if (it != clients_.end()) enqueue(it->second, std::make_shared<const std::string>(text), false, false);
+  if (it != clients_.end()) enqueue(it->second, std::make_shared<const std::string>(sendable(text)), false, false);
 }
 
 int WebServer::clients() const {

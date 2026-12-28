@@ -99,6 +99,12 @@ class WebSocket {
   uint64_t pongsReceived() const { return pongs_; }
   // Whether pings are answered (on by default; off: a frozen peer, for tests).
   void setAnswerPings(bool on) { answerPings_ = on; }
+  // The largest message taken, from the next connect() or accept() on; a
+  // larger one ends the connection. (The default is for SDRconnect's IQ.)
+  void setMaxMessage(std::size_t bytes) { maxMessage_ = bytes; }
+  // Ends the connection without waiting for a send in progress: for a thread
+  // that must not be held up by a peer that does not read.
+  void abort();
   // Unblocks receive() in another thread and closes the connection.
   void shutdown();
 
@@ -113,6 +119,7 @@ class WebSocket {
   TcpSocket sock_;
   bool client_ = true;
   std::atomic<bool> open_{false};  // read by receive() while another thread may shut down
+  std::size_t maxMessage_ = std::size_t(64) << 20;
   WsFrameDecoder decoder_;
   std::vector<uint8_t> fragments_;
   bool fragmentBinary_ = false;

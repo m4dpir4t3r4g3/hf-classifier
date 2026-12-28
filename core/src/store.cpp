@@ -290,16 +290,43 @@ void Store::begin() {
     if (steadySeconds() - txStarted_ >= 1.0) commit();
     else return;
   }
-  exec("BEGIN");
+  if (inTransaction_) return;  // (it could not be committed: tried again in a second)
+  std::string why;
+  batchFailed_ = !exec("BEGIN", &why);
+  if (batchFailed_) error_ = why;
   inTransaction_ = true;
   txStarted_ = steadySeconds();
 }
 
-void Store::commit() {
-  if (!db_ || !inTransaction_) return;
-  exec("COMMIT");
-  inTransaction_ = false;
+bool Store::commit() {
+  if (!db_ || !inTransaction_) return true;
+  // SQLite ends a transaction itself when the disk is full: what it held is
+  // lost, and the error noted.
+  std::string why;
+  if (!sqlite3_get_autocommit(db_) && !exec("COMMIT", &why)) {
+    batchFailed_ = true;
+    error_ = why;
+  }
+  inTransaction_ = !sqlite3_get_autocommit(db_);
+  if (inTransaction_) txStarted_ = steadySeconds();
+  if (!batchFailed_) error_.clear();
+  return !batchFailed_;
 }
+
+void Store::commitDue() {
+  if (inTransaction_ && steadySeconds() - txStarted_ >= 1.0) commit();
+}
+
+bool Store::write(sqlite3_stmt* s) {
+  const int rc = s ? sqlite3_step(s) : SQLITE_ERROR;
+  if (rc == SQLITE_DONE || rc == SQLITE_ROW) return true;
+  batchFailed_ = true;
+  error_ = sqlite3_errmsg(db_);
+  if (s) sqlite3_reset(s);
+  return false;
+}
+
+void Store::limitPages(int pages) { exec(("PRAGMA max_page_count=" + std::to_string(pages)).c_str()); }
 
 double Store::usedBytes() {
   if (!db_) return 0;
@@ -316,7 +343,8 @@ double Store::usedBytes() {
 int Store::trim(double nowUtc, double keepDays, double maxBytes, int budget) {
   if (!db_ || budget <= 0 || (keepDays <= 0 && maxBytes <= 0)) return 0;
   commit();
-  exec("BEGIN");
+  const std::string error = error_;
+  begin();
   int deleted = 0;
   // One statement's rows deleted, with up to three numbers bound (an
   // integer where the bound value is whole).
@@ -328,8 +356,9 @@ int Store::trim(double nowUtc, double keepDays, double maxBytes, int budget) {
       if (a == std::floor(a) && std::fabs(a) < 9e15) sqlite3_bind_int64(q, i++, static_cast<sqlite3_int64>(a));
       else sqlite3_bind_double(q, i++, a);
     }
-    sqlite3_step(q);
+    const bool ok = write(q);
     sqlite3_finalize(q);
+    if (!ok) return 0;
     const int n = sqlite3_changes(db_);
     deleted += n;
     return n;
@@ -376,6 +405,14 @@ int Store::trim(double nowUtc, double keepDays, double maxBytes, int budget) {
         if (left() > 0)
           run("DELETE FROM emissions WHERE rowid IN (SELECT rowid FROM emissions WHERE session_id = ? AND start_utc <= ? LIMIT ?)",
               {id, upTo, left()});
+      } else {
+        // Few emissions, so what is large is their text: the oldest tenth of
+        // it a call; when none is left, of the emissions.
+        const double id = static_cast<double>(session_);
+        if (!run("DELETE FROM decodes WHERE id IN (SELECT id FROM decodes WHERE session_id = ?1 ORDER BY utc, id "
+                 "LIMIT MIN(?2, (SELECT (COUNT(*) + 9) / 10 FROM decodes WHERE session_id = ?1)))", {id, left()}))
+          run("DELETE FROM emissions WHERE rowid IN (SELECT rowid FROM emissions WHERE session_id = ?1 ORDER BY start_utc "
+              "LIMIT MIN(?2, (SELECT (COUNT(*) + 9) / 10 FROM emissions WHERE session_id = ?1)))", {id, left()});
       }
     }
   }
@@ -385,10 +422,11 @@ int Store::trim(double nowUtc, double keepDays, double maxBytes, int budget) {
         "DELETE FROM sessions WHERE id <> ? AND NOT EXISTS (SELECT 1 FROM emissions WHERE session_id = sessions.id) "
         "AND NOT EXISTS (SELECT 1 FROM decodes WHERE session_id = sessions.id)");
     sqlite3_bind_int64(q, 1, session_);
-    if (q) sqlite3_step(q);
+    write(q);
     sqlite3_finalize(q);
   }
-  exec("COMMIT");
+  commit();
+  if (error_.empty()) error_ = error;  // (that this went well says nothing of what is to be added)
   return deleted;
 }
 
@@ -400,7 +438,7 @@ int64_t Store::beginSession(double utc, const std::string& source, double sample
   sqlite3_bind_text(s, 2, source.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_double(s, 3, sampleRate);
   sqlite3_bind_double(s, 4, centreHz);
-  sqlite3_step(s);
+  write(s);
   sqlite3_finalize(s);
   session_ = sqlite3_last_insert_rowid(db_);
   commit();
@@ -414,7 +452,7 @@ void Store::setSessionTuning(double sampleRate, double centreHz) {
   sqlite3_bind_double(s, 1, sampleRate);
   sqlite3_bind_double(s, 2, centreHz);
   sqlite3_bind_int64(s, 3, session_);
-  sqlite3_step(s);
+  write(s);
   sqlite3_finalize(s);
 }
 
@@ -424,7 +462,7 @@ void Store::endSession(double utc) {
   sqlite3_stmt* s = prepare("UPDATE sessions SET end_utc=? WHERE id=?");
   sqlite3_bind_double(s, 1, utc);
   sqlite3_bind_int64(s, 2, session_);
-  sqlite3_step(s);
+  write(s);
   sqlite3_finalize(s);
   commit();
 }
@@ -449,7 +487,7 @@ void Store::putEmission(int rx, const Emission& e, const std::string& label) {
   sqlite3_bind_int(s, 13, e.ended ? 1 : 0);
   sqlite3_bind_text(s, 14, label.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_int64(s, 15, static_cast<sqlite3_int64>(e.mergedInto));
-  sqlite3_step(s);
+  write(s);
 }
 
 void Store::putFeatures(int rx, uint64_t emissionId, const std::string& json) {
@@ -460,7 +498,7 @@ void Store::putFeatures(int rx, uint64_t emissionId, const std::string& json) {
   sqlite3_bind_int64(u, 2, session_);
   sqlite3_bind_int(u, 3, rx);
   sqlite3_bind_int64(u, 4, static_cast<sqlite3_int64>(emissionId));
-  sqlite3_step(u);
+  write(u);
   sqlite3_finalize(u);
 }
 
@@ -478,7 +516,7 @@ void Store::putDecode(int rx, const DecodeEvent& d) {
   sqlite3_bind_double(s, 7, d.quality);
   sqlite3_bind_int(s, 8, d.first ? 1 : 0);
   sqlite3_bind_text(s, 9, d.text.c_str(), -1, SQLITE_TRANSIENT);
-  sqlite3_step(s);
+  write(s);
   // A decode's label also goes to its emission (FT8 decodes can arrive
   // after the emission's last update).
   if (d.first && d.emissionId) {
@@ -488,7 +526,7 @@ void Store::putDecode(int rx, const DecodeEvent& d) {
     sqlite3_bind_int64(u, 2, session_);
     sqlite3_bind_int(u, 3, rx);
     sqlite3_bind_int64(u, 4, static_cast<sqlite3_int64>(d.emissionId));
-    sqlite3_step(u);
+    write(u);
     sqlite3_finalize(u);
   }
 }
@@ -598,10 +636,9 @@ bool Store::putLogEdit(const LogEdit& e) {
     sqlite3_bind_text(s, 5, e.edit.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(s, 6, e.entry.c_str(), -1, SQLITE_TRANSIENT);
   }
-  const bool ok = sqlite3_step(s) == SQLITE_DONE;
+  const bool ok = write(s);
   sqlite3_finalize(s);
-  commit();
-  return ok;
+  return commit() && ok;
 }
 
 std::vector<LogEdit> Store::logEdits(double from, double to) {

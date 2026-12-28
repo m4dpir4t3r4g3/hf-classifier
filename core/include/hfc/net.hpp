@@ -3,6 +3,7 @@
 // the tests. No dependencies beyond the platform's socket library.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -18,8 +19,11 @@ class TcpSocket {
   TcpSocket(TcpSocket&& o) noexcept;
   TcpSocket& operator=(TcpSocket&& o) noexcept;
 
-  // Connects to host:port (name or address), giving up after timeoutMs.
-  bool connect(const std::string& host, uint16_t port, int timeoutMs, std::string* error);
+  // Connects to host:port (name or address), giving up after timeoutMs, or
+  // soon after `stop` (if given) is set. (Looking up a name is up to the
+  // system, and not interrupted.)
+  bool connect(const std::string& host, uint16_t port, int timeoutMs, std::string* error,
+               const std::atomic<bool>* stop = nullptr);
   bool valid() const { return fd_ != kInvalid; }
 
   // Sends all `n` bytes; false if the connection failed.
@@ -29,12 +33,16 @@ class TcpSocket {
   long recvSome(void* data, std::size_t n);
   // 0 (the default) blocks without limit.
   void setRecvTimeout(int ms);
+  // A send that makes no way for `ms` fails; the connection is then of no
+  // more use. 0 (the default) blocks without limit.
+  void setSendTimeout(int ms);
   // Waits up to `ms` for data (or the peer closing) to read: 1 readable, 0
   // the time passed, -1 error. (A receive timeout leaves a Windows socket
   // "in an indeterminate state"; a wait does not.)
   int waitReadable(int ms);
   void setNoDelay(bool on);
-  // Unblocks a recvSome() waiting in another thread; the socket stays open.
+  // Unblocks a recvSome() or sendAll() waiting in another thread; the socket
+  // stays open.
   void shutdown();
   void close();
 

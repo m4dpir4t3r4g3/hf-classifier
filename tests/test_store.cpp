@@ -1,8 +1,10 @@
 // Tests of the SQLite log.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 #include "hfc/store.hpp"
 #include "sqlite3.h"
@@ -476,4 +478,108 @@ TEST(store_trims_the_log_by_age_and_size) {
   std::remove(path.c_str());
   std::remove((path + "-wal").c_str());
   std::remove((path + "-shm").c_str());
+}
+
+// A session of few emissions with much text (a voice transcribed for days)
+// is brought under the limit too, the oldest first.
+TEST(store_trims_a_session_of_few_emissions) {
+  Store s;
+  std::string err;
+  CHECK(s.open(":memory:", &err));
+  s.beginSession(1000, "live", 0, 0);
+  for (int i = 0; i < 100; ++i) {
+    s.putEmission(0, emission(static_cast<uint64_t>(i + 1), 1000 + i, 7e6, 300), "CW");
+    DecodeEvent d;
+    d.emissionId = static_cast<uint64_t>(i % 2 ? 0 : i + 1);  // (some of no emission)
+    d.utc = 1000 + i;
+    d.decoder = "CW";
+    d.text = std::to_string(i) + std::string(100000, 'x');
+    s.putDecode(0, d);
+  }
+  const double cap = 0.4 * s.usedBytes();
+  int calls = 0;
+  while (s.usedBytes() > cap && calls < 200) s.trim(2000, 0, cap), ++calls;
+  Query q;
+  const auto left = s.decodes(q);
+  std::printf("    %d calls, %zu of 100 texts left\n", calls, left.size());
+  CHECK(s.usedBytes() <= cap && calls < 50);
+  CHECK(left.size() >= 25 && left.size() < 45 && left.front().utc == 1099);
+}
+
+// A full disk: said, for as long as it lasts, and the log goes on after it.
+TEST(store_says_when_it_cannot_write) {
+  const std::string path = "hfc_test_full.db";
+  auto clean = [&] { for (const char* x : {"", "-wal", "-shm"}) std::remove((path + x).c_str()); };
+  clean();
+  Store s;
+  std::string err;
+  CHECK(s.open(path, &err));
+  s.beginSession(1000, "live", 0, 0);
+  auto put = [&](int i) {
+    DecodeEvent d;
+    d.utc = 1000 + i;
+    d.decoder = "CW";
+    d.text = std::to_string(i) + std::string(3000, 'x');
+    s.putDecode(0, d);
+  };
+  put(0);
+  CHECK(s.commit() && s.writeError().empty());
+  s.limitPages(40);
+  bool all = true;
+  for (int i = 1; i < 100; ++i) {
+    put(i);
+    if (i % 5 == 0) all = s.commit() && all;
+  }
+  CHECK(!all && s.writeError().find("full") != std::string::npos);
+  LogEdit e;
+  e.edit = std::string(20000, 'x');
+  CHECK(!s.putLogEdit(e));
+  s.trim(2000, 0, 1e9);  // (deletes nothing: the error stands)
+  CHECK(!s.writeError().empty());
+  // Room again.
+  s.limitPages(100000);
+  put(1000);
+  CHECK(s.commit());
+  put(1001);
+  CHECK(s.commit() && s.writeError().empty());
+  Query q;
+  const auto got = s.decodes(q);
+  CHECK(got.size() > 2 && got.size() < 100 && got[0].utc == 2001 && got[1].utc == 2000);
+  s.close();
+  clean();
+}
+
+// What was written last does not wait for a next write to be kept.
+TEST(store_commits_the_last_writes_when_due) {
+  const std::string path = "hfc_test_due.db";
+  auto clean = [&] { for (const char* x : {"", "-wal", "-shm"}) std::remove((path + x).c_str()); };
+  clean();
+  Store s;
+  std::string err;
+  CHECK(s.open(path, &err));
+  s.beginSession(1000, "live", 0, 0);
+  DecodeEvent d;
+  d.utc = 1001;
+  d.decoder = "CW";
+  d.text = "CQ";
+  s.putDecode(0, d);
+  auto seen = [&] {  // by another program, or after a crash
+    sqlite3* db = nullptr;
+    sqlite3_stmt* q = nullptr;
+    int n = -1;
+    if (sqlite3_open(path.c_str(), &db) == SQLITE_OK && sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM decodes", -1, &q, nullptr) == SQLITE_OK &&
+        sqlite3_step(q) == SQLITE_ROW)
+      n = sqlite3_column_int(q, 0);
+    sqlite3_finalize(q);
+    sqlite3_close(db);
+    return n;
+  };
+  s.commitDue();
+  CHECK(seen() == 0);  // (not yet a second)
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  CHECK(seen() == 0);
+  s.commitDue();
+  CHECK(seen() == 1);
+  s.close();
+  clean();
 }

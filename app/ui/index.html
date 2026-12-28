@@ -858,6 +858,8 @@ const T = {
     sProcessing: "Обработка",
     sProcNote: "Влизат в сила веднага щом запазите, без рестарт. Натоварването се вижда в горната лента.",
     lagTitle: "Обработката изостава",
+    logErrorTitle: "Дневникът не може да се записва",
+    logErrorText: s => `Дневникът не може да се записва (${s}): приетото сега не се запазва. Проверете дали има свободно място на диска.`,
     lagText: s => `Компютърът не смогва да обработи всичко, което идва от приемника: досега ${s} s сигнал са пропуснати, и декодирането страда. Намалете честотата на дискретизация в SDRconnect или броя сигнали наведнъж в Настройки → Обработка.`,
     st_no_radio: "SDRconnect не дава приемник",
     b_no_radio_t: "SDRconnect е свързан, но не дава приемник",
@@ -1200,6 +1202,8 @@ const T = {
     sProcessing: "Processing",
     sProcNote: "These take effect as soon as you save, without a restart. The load shows in the top bar.",
     lagTitle: "The processing is falling behind",
+    logErrorTitle: "The log cannot be written",
+    logErrorText: s => `The log cannot be written (${s}): what is received now is not kept. Check that the disk has free space.`,
     lagText: s => `This computer does not keep up with everything the receiver sends: ${s} s of signal have been dropped so far, and decoding suffers. Lower the sample rate in SDRconnect, or the number of signals at once in Settings → Processing.`,
     st_no_radio: "SDRconnect offers no receiver",
     b_no_radio_t: "SDRconnect is connected but offers no receiver",
@@ -2005,7 +2009,7 @@ function renderLocks() {
       const el = document.createElement("div");
       el.className = "lock";
       el.innerHTML = `<div class="lhead"></div><div class="ltext"><span class="muted none">${esc(t("lockLoading"))}</span></div>`;
-      b = { el, head: el.querySelector(".lhead"), box: el.querySelector(".ltext"), what, seen: new Map(), loaded: false, pending: [],
+      b = { el, head: el.querySelector(".lhead"), box: el.querySelector(".ltext"), what, seen: new Map(), lines: [], loaded: false, pending: [],
         para: null, lastUtc: 0, lastDay: "", headHtml: "" };
       lockBoxes.set(k.id, b);
       loadLockText(k, b);
@@ -2099,9 +2103,12 @@ function lockItems(b, items, first) {
     const times = b.seen.get(it.text) || [];
     if (times.some((u) => Math.abs(u - it.utc) < 1.0)) continue;
     times.push(it.utc);
+    if (times.length > 50) times.shift();
+    b.seen.delete(it.text);  // (to the end: the oldest go first, below)
     b.seen.set(it.text, times);
     appendLockText(b, it);
   }
+  for (const text of b.seen.keys()) { if (b.seen.size <= 6000) break; b.seen.delete(text); }
   const none = box.querySelector(".none");
   if (none && b.lastUtc) none.remove();
   else if (none) { none.dataset.t = "lockNoText"; none.textContent = t("lockNoText"); }
@@ -2123,15 +2130,22 @@ function appendLockText(b, it) {
     b.para = document.createElement("div");
     b.para.innerHTML = `<span class="time">${fmtTime(it.utc)}</span> `;
     box.appendChild(b.para);
-  } else {
-    b.para.appendChild(document.createTextNode(" "));
   }
-  const span = document.createElement("span");
+  const span = document.createElement("span"), gap = document.createTextNode(" ");
   span.innerHTML = textHtml(it.text, b.lock.decoder);
   b.para.appendChild(span);
+  b.para.appendChild(gap);
+  b.lines.push([b.para, span, gap]);
   b.lastUtc = Math.max(b.lastUtc, it.utc);
   // (So much is shown at most; the log, and History, have all of it.)
-  while (box.childNodes.length > 3000) box.removeChild(box.firstChild);
+  // By lines: a transmission without a pause is one paragraph for days.
+  while (b.lines.length > 3000) {
+    const [para, ...nodes] = b.lines.shift();
+    nodes.forEach((n) => para.removeChild(n));
+    if (b.lines[0][0] === para) continue;
+    box.removeChild(para);
+    while (box.childNodes.length > 1 && box.childNodes[1].className === "day") box.removeChild(box.firstChild);
+  }
 }
 function onLockDecode(m) {
   const b = lockBoxes.get(m.lock);
@@ -2973,6 +2987,7 @@ function onUsage(m) {
   renderTableSoon();
   if (state.selectedKey && state.selectedKey.startsWith(m.rx + ":")) renderDetailsSoon();
 }
+const logError = () => Object.values(state.usage).map((u) => u.log_error).find(Boolean) || "";  // the log cannot be written: why
 const lagging = () => Object.values(state.lag).some((v) => Date.now() - v.at < 30000);
 function renderLoad() {
   const us = Object.values(state.usage);
@@ -2981,14 +2996,15 @@ function renderLoad() {
   if (!us.length) return;
   const busy = Math.max(...us.map((u) => u.busy || 0));
   const decoding = us.reduce((a, u) => a + u.counts.decoding, 0);
-  chip.className = "status loadchip " + (lagging() ? "bad" : busy >= 80 ? "warn" : "ok");
+  chip.className = "status loadchip " + (lagging() || logError() ? "bad" : busy >= 80 ? "warn" : "ok");
   $("loadText").textContent = t("loadChip", fmtInt(busy), decoding);
-  chip.title = lagging() ? t("lagTitle") : t("loadTip");
+  chip.title = logError() ? t("logErrorTitle") : lagging() ? t("lagTitle") : t("loadTip");
   if (!$("loadPanel").hidden) renderLoadPanel();
 }
 function renderLoadPanel() {
   const us = Object.values(state.usage);
   let html = `<h2 id="loadTitle">${esc(t("loadTitle"))}</h2>`;
+  if (logError()) html += `<p class="lag">${esc(t("logErrorText", logError()))}</p>`;
   if (lagging()) {
     const secs = Object.values(state.lag).reduce((a, v) => a + v.dropped, 0);
     html += `<p class="lag">${esc(t("lagText", fmtNum(secs, 0)))}</p>`;
@@ -3405,7 +3421,7 @@ function pickFree(rx, hz) {
 // a point; the waterfall's are 122 Hz at 125 kS/s): the latest 17 s, kept by
 // the program for half a minute (/api/zoom). A click picks the frequency.
 const ZOOM_ROWS = 128, ZOOM_SPANS = [2000, 4000, 8000, 16000];
-const zoom = { rx: -1, centre: 0, span: 4000, bins: 0, low: 0, bin: 0, rows: [], last: 0, busy: false, asked: 0, held: false };
+const zoom = { rx: -1, centre: 0, span: 4000, bins: 0, low: 0, bin: 0, rows: [], last: 0, busy: 0, abort: null, asked: 0, held: false };
 try { const s = Number(localStorage.getItem("hfc.zoomSpan")); if (ZOOM_SPANS.includes(s)) zoom.span = s; } catch (e) { /* 4 kHz */ }
 function zoomAt(rx, hz) {
   // (The view stays while the frequency moves well inside it.)
@@ -3419,14 +3435,19 @@ function zoomReset(rx, hz) {
 }
 function zoomLoad() {
   const box = document.querySelector("#dZoom .zbox");
-  if (!box || document.hidden || zoom.busy || zoom.rx < 0) return;
-  const asked = zoom.asked, half = zoom.span / 2;
-  zoom.busy = true;
-  fetch(`/api/zoom?rx=${zoom.rx}&lo=${zoom.centre - half}&hi=${zoom.centre + half}&since=${zoom.last}`).then((x) => (x.ok ? x.arrayBuffer() : null)).then((b) => {
-    zoom.busy = false;
+  // One request at a time; one that has no answer after 5 s is given up (the
+  // view stayed black for every signal, waiting for it).
+  const now = performance.now();
+  if (!box || document.hidden || (zoom.busy && now - zoom.busy < 5000) || zoom.rx < 0) return;
+  if (zoom.abort) zoom.abort.abort();
+  const asked = zoom.asked, half = zoom.span / 2, abort = zoom.abort = new AbortController();
+  zoom.busy = now;
+  fetch(`/api/zoom?rx=${zoom.rx}&lo=${zoom.centre - half}&hi=${zoom.centre + half}&since=${zoom.last}`, { signal: abort.signal }).then((x) => (x.ok ? x.arrayBuffer() : null)).then((b) => {
+    if (zoom.abort !== abort) return;  // given up
+    zoom.busy = 0; zoom.abort = null;
     if (asked !== zoom.asked) zoomLoad();
     else if (b) zoomTake(b);
-  }).catch(() => { zoom.busy = false; });
+  }).catch(() => { if (zoom.abort === abort) { zoom.busy = 0; zoom.abort = null; } });
 }
 setInterval(zoomLoad, 500);
 function zoomTake(buf) {
@@ -4115,6 +4136,7 @@ function saidIn(sentence) {
     }).replace(/(\d)\.(\d)/g, "$1,$2")).join("");
 }
 const saidKept = new Map();
+let saidKeptSize = 0;  // characters, in and out
 function said(text, decoder) {
   if (lang !== "bg" || !text || (decoder && RECEIVED.test(decoder)) || !/[a-z]{3}/.test(text)) return text || "";
   let out = saidKept.get(text);
@@ -4125,8 +4147,15 @@ function said(text, decoder) {
     const piece = text.slice(at, from[i + 1]), line = piece.indexOf("\n");
     out += line < 0 ? saidIn(piece) : saidIn(piece.slice(0, line)) + piece.slice(line);
   });
-  if (saidKept.size > 4000) saidKept.clear();
+  // (A signal's text is another one with every line it gains: the oldest go
+  // by how much they hold, not only by how many they are.)
   saidKept.set(text, out);
+  saidKeptSize += text.length + out.length;
+  for (const [a, b] of saidKept) {
+    if (saidKept.size <= 4000 && saidKeptSize <= 8e6) break;
+    saidKept.delete(a);
+    saidKeptSize -= a.length + b.length;
+  }
   return out;
 }
 // Whether a text holds what is looked for, as it is kept or as it is shown.
@@ -4157,6 +4186,15 @@ function logLine(d) {
   const div = document.createElement("div");
   div.innerHTML = `<span class="time">${fmtTime(d.utc)}</span> <span class="tag">${esc(kindName(d.decoder))}</span> ${fmtKhz(d.freq)} ${textHtml(d.text, d.decoder)}`;
   return div;
+}
+// A signal's text with more of it; of a very long one the latest part (the
+// log, and History, have all of it).
+const TEXT_MOST = 80000, TEXT_KEPT = 60000;
+function moreText(old, more) {
+  const text = (old + " " + more).trim();
+  if (text.length <= TEXT_MOST) return text;
+  const at = text.length - TEXT_KEPT, space = text.indexOf(" ", at);
+  return "… " + text.slice(space >= 0 && space < at + 200 ? space + 1 : at);
 }
 function clearForRun() {
   state.emissions.clear(); state.texts.clear(); state.seenDecodes.clear(); state.decodes = [];
@@ -4231,7 +4269,7 @@ function onMessage(m) {
     if (state.seenDecodes.has(dk)) return;
     state.seenDecodes.add(dk);
     if (state.seenDecodes.size > 40000) state.seenDecodes = new Set(Array.from(state.seenDecodes).slice(-30000));
-    state.texts.set(k, ((state.texts.get(k) || "") + " " + m.text).trim());
+    state.texts.set(k, moreText(state.texts.get(k) || "", m.text));
     if (state.texts.size > 30000) for (const kk of state.texts.keys()) { if (kk !== state.selectedKey) { state.texts.delete(kk); break; } }
     const e = state.emissions.get(k);
     if (e && !e.label && m.first) { e.label = m.decoder; drawLane(state.receivers[m.rx]); }

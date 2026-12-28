@@ -3,6 +3,7 @@
 #include <string>
 
 #include "hfc/frequency_list.hpp"
+#include "hfc/utf8.hpp"
 #include "test_framework.hpp"
 
 using namespace hfc;
@@ -59,6 +60,31 @@ TEST(frequency_list_reads_text_and_json) {
   FrequencyList none;
   CHECK(none.addText("", "x") == 0 && none.addText("{\"a\": [", "x") == 0 && none.addText("hello\nworld", "x") == 0);
   CHECK(none.addFile("/no/such/file") == 0);
+}
+
+TEST(frequency_list_cuts_labels_between_characters) {
+  // 120 characters are kept, in any alphabet; a cut in the middle of a
+  // Cyrillic letter made the window lose its connection.
+  std::string cyrillic;
+  for (int i = 0; i < 200; ++i) cyrillic += "\xD0\xB0";
+  for (const std::string& start : {std::string("x"), std::string("xy")}) {
+    FrequencyList l;
+    l.addEntry(8390000, start + cyrillic, "my markers", "USB");
+    const auto v = l.lookup(8389900, 8390100);
+    CHECK(v.size() == 1 && validUtf8(v[0].label) && utf8Length(v[0].label) == 120);
+    FrequencyList e;
+    CHECK(e.addText("kHz:75;Time(UTC):93;Days:59;ITU:49;Station:201;Lng:49;Target:62;Remarks:135;P:35;Start:60;Stop:60;\n"
+                    "8390;0000-2400;;BUL;" + start + cyrillic + ";-CW;;;1;;\n", "sked-b26.csv") == 1);
+    const auto w = e.lookup(8389900, 8390100);
+    CHECK(w.size() == 1 && validUtf8(w[0].label) && utf8Length(w[0].label) == 120);
+  }
+}
+
+TEST(frequency_list_does_not_follow_endless_nesting) {
+  auto nested = [](int depth) { return std::string(depth, '[') + "[7000,\"net\"]" + std::string(depth, ']'); };
+  FrequencyList l;
+  CHECK(l.addText(nested(4), "x") == 1);
+  CHECK(l.addText(nested(40), "x") == 0);
 }
 
 TEST(frequency_list_names_catalogued_modes) {

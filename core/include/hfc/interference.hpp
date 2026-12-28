@@ -88,6 +88,7 @@ class InterferenceModel {
   };
   bool onCombLocked(double hz, InterferenceComb* comb) const;
   bool findCombs(double utc);
+  bool divideComb(double utc);
   bool mergeCombs();
   void refit(InterferenceComb& c);
   std::vector<double> membersOf(const InterferenceComb& c) const;

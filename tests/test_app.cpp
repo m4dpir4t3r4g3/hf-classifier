@@ -47,6 +47,31 @@ std::string httpGet(uint16_t port, const std::string& path, const std::string& h
 
 bool contains(const std::string& s, const std::string& what) { return s.find(what) != std::string::npos; }
 
+// Whatever bytes a program may send to the port; what comes back (empty if
+// the server only closes the connection).
+std::string rawRequest(uint16_t port, const std::string& bytes) {
+  TcpSocket s;
+  if (!s.connect("127.0.0.1", port, 2000, nullptr)) return "no connection";
+  s.sendAll(bytes.data(), bytes.size());
+  s.setRecvTimeout(8000);
+  std::string out;
+  char buf[4096];
+  long r;
+  while ((r = s.recvSome(buf, sizeof(buf))) > 0) {
+    out.append(buf, static_cast<std::size_t>(r));
+    if (out.rfind("HTTP/1.1 101", 0) == 0) break;  // a WebSocket now: it stays open
+  }
+  return out;
+}
+
+// Objects in the JSON list an HTTP answer carries; -1: no such list.
+int listed(const std::string& answer) {
+  const std::size_t b = answer.find("\r\n\r\n");
+  std::vector<JsonField> list;
+  if (!contains(answer, "200 OK") || b == std::string::npos || !parseJsonArray(answer.substr(b + 4), list, nullptr)) return -1;
+  return static_cast<int>(list.size());
+}
+
 bool waitUntil(const std::function<bool()>& cond, int ms) {
   for (int t = 0; t < ms; t += 20) {
     if (cond()) return true;
@@ -174,6 +199,124 @@ TEST(app_serves_the_ui_the_log_and_exports) {
   CHECK(contains(result, "\"ok\":false") && contains(result, "\"message\":\"not_controllable\""));
   ws.shutdown();
   app.stop();
+}
+
+// The window's commands (tune, record, settings) come over the WebSocket: a
+// page of another site must not be able to open it.
+TEST(app_refuses_a_websocket_from_another_site) {
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "test", nullptr));
+  const uint16_t port = app.httpPort();
+  const std::string at = ":" + std::to_string(port), other = ":" + std::to_string(port == 65535 ? 1 : port + 1);
+  auto upgrade = [&](const std::string& host, const std::string& headers) {
+    return rawRequest(port, "GET /ws HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n" + headers + "\r\n");
+  };
+  const std::string here = "127.0.0.1" + at;
+  // Its own page, by each of its names; and a program, which sends no Origin.
+  for (const std::string& o : {"http://127.0.0.1" + at, "http://localhost" + at, "http://[::1]" + at, "HTTP://LocalHost" + at})
+    CHECK(contains(upgrade(here, "Origin: " + o + "\r\n"), "HTTP/1.1 101"));
+  CHECK(contains(upgrade(here, ""), "HTTP/1.1 101"));
+  for (const std::string& o : {std::string("http://attacker.example"), "http://attacker.example" + at, std::string("null"),
+                               "http://127.0.0.1" + other, std::string("http://127.0.0.1"), "https://127.0.0.1" + at,
+                               "http://127.0.0.1.attacker.example" + at, "http://localhost." + at, "http://127.0.0.1" + at + "@attacker.example"})
+    CHECK(contains(upgrade(here, "Origin: " + o + "\r\n"), "HTTP/1.1 403"));
+  // Its header written in small letters is the same header.
+  CHECK(contains(upgrade(here, "origin: http://attacker.example\r\n"), "HTTP/1.1 403"));
+  // The name it is asked for by.
+  for (const std::string& h : {"attacker.example" + at, "localhost." + at, "127.0.0.1" + other, std::string("127.0.0.1"), std::string()})
+    CHECK(contains(upgrade(h, "Origin: http://127.0.0.1" + at + "\r\n"), "HTTP/1.1 403"));
+  CHECK(contains(upgrade(here, "Host: attacker.example\r\n"), "HTTP/1.1 400"));
+  app.stop();
+}
+
+// Requests no browser of the user's would send: each is refused or answered
+// within its limits, and the server goes on.
+TEST(app_stands_hostile_requests) {
+  const std::string db = (std::filesystem::temp_directory_path() / "hfc_test_hostile.db").string();
+  auto remove = [&] {
+    std::error_code ec;
+    for (const char* end : {"", "-wal", "-shm"}) std::filesystem::remove(db + end, ec);
+  };
+  remove();
+  constexpr int kHeld = 1100;  // more than the 1000 given when no limit is asked for
+  {
+    Store s;
+    CHECK(s.open(db, nullptr));
+    s.beginSession(1700000000, "test", 250000, 7e6);
+    for (int i = 1; i <= kHeld; ++i) {
+      Emission e;
+      e.id = static_cast<uint64_t>(i);
+      e.startUtc = 1700000000 + i;
+      e.endUtc = e.startUtc + 5;
+      e.loHz = 7010000;
+      e.hiHz = 7010100;
+      e.centreHz = 7010050;
+      s.putEmission(0, e, "CW");
+    }
+    s.close();
+  }
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = db;
+  cfg.httpPort = 0;
+  CHECK(app.start(cfg, "test", nullptr));
+  const uint16_t port = app.httpPort();
+  const std::string host = "Host: 127.0.0.1:" + std::to_string(port) + "\r\n";
+  auto alive = [&] { return contains(httpGet(port, "/api/status"), "200 OK"); };
+
+  // A request line, and a header, without end.
+  CHECK(!contains(rawRequest(port, "GET /" + std::string(100000, 'a') + " HTTP/1.1\r\n" + host + "\r\n"), "200 OK"));
+  CHECK(!contains(rawRequest(port, "GET / HTTP/1.1\r\n" + host + "X: " + std::string(300000, 'b')), "200 OK"));
+  // No request at all; a body, which nothing here takes.
+  CHECK(!contains(rawRequest(port, "\r\n\r\n"), "200 OK") && !contains(rawRequest(port, "GET\r\n" + host + "\r\n"), "200 OK"));
+  CHECK(contains(rawRequest(port, "POST /api/status HTTP/1.1\r\n" + host + "Content-Length: 9999999999\r\n\r\nx"), "405"));
+  CHECK(alive());
+  // Out of the folders it serves files from.
+  for (const char* p : {"/../settings.json", "/pictures/../settings.json", "/pictures/%2e%2e%2fsettings.json", "/pictures/..%5c..%5cx.png",
+                        "/reports/%2e%2e/x.zip", "/reports/C:%5cx.zip", "/pictures/%00.png", "/pictures/", "/reports/.zip", "/%", "/%2", "/%zz"})
+    CHECK(contains(httpGet(port, p), "404"));
+  // Numbers no list has: kept within what may be asked for, or not taken.
+  auto count = [&](const std::string& limit) { return listed(httpGet(port, "/api/emissions?limit=" + limit)); };
+  CHECK(count("1050") == 1050 && count("-1") == 1 && count("0") == 1 && count("99999999999999") == kHeld);
+  for (const char* v : {"", "x", "1x", "nan", "-nan", "NAN(1)", "inf", "-inf", "1e999"}) CHECK(count(v) == 1000);
+  for (const char* v : {"nan", "inf", "-1", "1e300", "x"})
+    for (const std::string& q : {"/api/decodes?limit=" + std::string(v), "/api/zoom?rx=" + std::string(v) + "&lo=" + v + "&hi=" + v + "&since=" + v,
+                                 "/api/markers?limit=" + std::string(v) + "&lo_khz=" + v, "/api/radio_log?limit=" + std::string(v) + "&lead=" + v + "&from=" + v,
+                                 "/api/marker_history?hz=" + std::string(v) + "&width=" + v + "&limit=" + v,
+                                 "/api/export?limit=" + std::string(v) + "&place=" + v, "/api/decodes?session=" + std::string(v) + "&emission=" + v + "&rx=" + v})
+      CHECK(!httpGet(port, q).empty());
+  // The place in the log is not put in the answer's header as it was sent.
+  CHECK(!contains(httpGet(port, "/api/export?limit=1&place=1:1:0:1%0d%0aX-Injected:%201"), "X-Injected"));
+  CHECK(alive());
+
+  // Requests begun and never ended, sending a little now and then: others are
+  // served meanwhile, and these are let go after a few seconds.
+  std::vector<std::unique_ptr<TcpSocket>> slow;
+  for (int i = 0; i < 20; ++i) {
+    slow.push_back(std::make_unique<TcpSocket>());
+    CHECK(slow.back()->connect("127.0.0.1", port, 2000, nullptr));
+    slow.back()->sendAll("GET / HTTP/1.1\r\n", 16);
+  }
+  CHECK(alive());
+  const auto began = std::chrono::steady_clock::now();
+  bool open = true;
+  char c;
+  slow[0]->setRecvTimeout(500);
+  while (open && std::chrono::steady_clock::now() - began < std::chrono::seconds(20)) {
+    slow[0]->sendAll("a", 1);
+    const auto t = std::chrono::steady_clock::now();
+    // (Nothing read well before the time given for it: closed.)
+    if (slow[0]->recvSome(&c, 1) <= 0 && std::chrono::steady_clock::now() - t < std::chrono::milliseconds(300)) open = false;
+  }
+  CHECK(!open && std::chrono::steady_clock::now() - began < std::chrono::seconds(12));
+  CHECK(alive());
+  slow.clear();
+  app.stop();
+  remove();
 }
 
 // SDRconnect frozen: the connection stays open, nothing comes, pings go
@@ -307,11 +450,9 @@ TEST(app_carries_on_when_sdrconnect_is_closed_and_started_again) {
   opt.port = fake->port();
   opt.retrySeconds = 0.5;
   opt.startHeadless = false;
-#ifdef HFC_FAKE_SDRCONNECT
   // As on the user's PC: SDRconnect installed (found), not started by this
   // program, so "no_answer" while it is closed.
   opt.headlessPath = HFC_FAKE_SDRCONNECT;
-#endif
   SdrconnectSource src(app);
   std::thread t([&] { src.run(opt, stop); });
   auto state = [&app] { return app.statusJson(); };
@@ -321,9 +462,7 @@ TEST(app_carries_on_when_sdrconnect_is_closed_and_started_again) {
   fake->stop();
   fake.reset();
   CHECK(waitUntil([&] { return state().find("\"source_state\":\"connected\"") == std::string::npos; }, 8000));
-#ifdef HFC_FAKE_SDRCONNECT
   CHECK(waitUntil([&] { return state().find("\"source_state\":\"no_answer\"") != std::string::npos; }, 8000));
-#endif
   std::this_thread::sleep_for(std::chrono::seconds(4));  // several attempts while it is closed
   // Started again on the same port.
   fc.port = static_cast<uint16_t>(opt.port);
@@ -472,6 +611,14 @@ TEST(app_follows_sdrconnect_and_controls_it) {
   CHECK(fake.property("device_vfo_frequency") == "7028800");
   CHECK(fake.property("demodulator") == "USB");
   CHECK(fake.property("filter_bandwidth") == "2400");
+  // No frequency a receiver could have: refused, nothing sent to SDRconnect.
+  for (const char* bad : {"{\"cmd\":\"listen\",\"rx\":0,\"freq\":1e999,\"mode\":\"LSB\",\"bw\":2400}",
+                          "{\"cmd\":\"listen\",\"rx\":0,\"freq\":-5,\"mode\":\"LSB\",\"bw\":2400}",
+                          "{\"cmd\":\"tune\",\"rx\":0,\"centre\":1e999}"}) {
+    ws.sendText(bad);
+    CHECK(contains(nextOfType(ws, "result"), "bad_frequency"));
+  }
+  CHECK(fake.property("device_vfo_frequency") == "7028800" && fake.property("demodulator") == "USB");
   ws.sendText("{\"cmd\":\"tune\",\"rx\":0,\"centre\":7100000}");
   CHECK(contains(nextOfType(ws, "result"), "\"ok\":true"));
   CHECK(fake.property("device_center_frequency") == "7100000");
@@ -732,6 +879,14 @@ TEST(app_downloads_lists_and_keeps_my_markers) {
   CHECK(contains(httpGet(port, "/api/databases"), "{\"name\":\"my markers\",\"entries\":1}"));
   ws.sendText("{\"cmd\":\"marker_save\",\"hz\":9201000,\"label\":\"\"}");
   CHECK(contains(nextOfType(ws, "result"), "no_label"));
+  // 80 characters of any alphabet fit in a name, 81 do not.
+  std::string letters;
+  for (int i = 0; i < 80; ++i) letters += "\xD0\xB0";
+  ws.sendText("{\"cmd\":\"marker_save\",\"hz\":9301000,\"label\":\"" + letters + "\",\"note\":\"x" + letters + "\"}");
+  CHECK(contains(nextOfType(ws, "result"), "\"ok\":true"));
+  CHECK(contains(httpGet(port, "/api/my_markers"), letters));
+  ws.sendText("{\"cmd\":\"marker_save\",\"hz\":9302000,\"label\":\"x" + letters + "\"}");
+  CHECK(contains(nextOfType(ws, "result"), "too_long"));
   ws.sendText("{\"cmd\":\"marker_delete\",\"id\":\"" + id + "\"}");
   CHECK(contains(nextOfType(ws, "result"), "\"ok\":true"));
   CHECK(!contains(httpGet(port, "/api/markers?lo_khz=9201&hi_khz=9202"), "Akula"));
@@ -741,6 +896,105 @@ TEST(app_downloads_lists_and_keeps_my_markers) {
   app.stop();
   site.stop();
   fs::remove_all(dir);
+}
+
+// The log is not trimmed by age right after the computer's clock was set to
+// another time.
+TEST(app_does_not_delete_by_a_clock_just_set) {
+  ClockWatch w;
+  const double utc = 1.79e9, month = 30 * 86400.0;
+  CHECK(w.trusted(utc, 100));
+  CHECK(w.trusted(utc + 60, 160) && w.trusted(utc + 125, 220));  // (set by 5 s)
+  CHECK(!w.trusted(utc + month, 280) && !w.trusted(utc + month + 1800, 2080));  // a wrong time ...
+  CHECK(!w.trusted(utc + 3600, 3700) && !w.trusted(utc + 6000, 6100));  // ... put right after an hour
+  CHECK(w.trusted(utc + 7300, 7400));
+}
+
+// A receiver may get another name (a new connection's) while its blocks are
+// processed; the thread sanitizer watches.
+TEST(app_renames_a_receiver_while_it_works) {
+  ClassifierApp app;
+  ClassifierApp::Config cfg;
+  cfg.dbPath = ":memory:";
+  cfg.httpPort = 0;
+  std::string err;
+  CHECK(app.start(cfg, "test", &err));
+  app.setReceiver(0, "A", false);
+  std::atomic<bool> end{false};
+  std::thread names([&] {
+    for (int i = 0; !end; ++i) app.setReceiver(0, i % 2 ? "A" : "A receiver with a longer name than before, tuner 1", false);
+  });
+  for (int i = 0; i < 200; ++i) {
+    IqInput in;
+    in.iq.assign(2 * 625, 0);
+    in.sampleRate = 62500;
+    in.centreHz = 7e6;
+    in.utc = 1.7e9 + i * 0.01;
+    app.feed(0, std::move(in));
+  }
+  app.drain();
+  end = true;
+  names.join();
+  CHECK(contains(app.statusJson(), "\"name\":\"A"));
+  app.stop();
+}
+
+// Closing the program does not wait for a list's server that does not answer,
+// nor lets a window start anything once it began.
+TEST(app_stops_during_a_download_and_under_commands) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("hfc_stop_test_" + std::to_string(std::random_device{}()));
+  std::string err;
+  TcpListener silent;  // accepts (the system does), never answers
+  CHECK(silent.listen("127.0.0.1", 0, &err));
+  const std::string base = "http://127.0.0.1:" + std::to_string(silent.port());
+  {
+    ClassifierApp app;
+    ClassifierApp::Config cfg;
+    cfg.dbPath = ":memory:";
+    cfg.httpPort = 0;
+    CHECK(app.start(cfg, "test", &err));
+    app.setFrequencyReload([] { return FrequencyList::builtin(); }, dir.u8string());
+    app.setDownloads({{"A silent site", base + "/a.json", "a.json", 1, base + "/b.json", "b.json"}, {"Another", base + "/c.json", "c.json", 1, "", ""}});
+    WebSocket ws;
+    CHECK(ws.connect("127.0.0.1", app.httpPort(), "/ws", 2000, &err));
+    ws.sendText("{\"cmd\":\"download_databases\"}");
+    CHECK(contains(nextOfType(ws, "result"), "\"ok\":true"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto t0 = std::chrono::steady_clock::now();
+    app.stop();
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (took > 3) std::printf("stop() took %.1f s\n", took), std::fflush(stdout);
+    CHECK(took < 3);
+    CHECK(!fs::exists(dir / "a.json"));
+  }
+  // Reports asked for without a break while the program stops: a thread
+  // started after stop() waited for it would end the whole program.
+  for (int i = 0; i < 20; ++i) {
+    ClassifierApp app;
+    ClassifierApp::Config cfg;
+    cfg.dbPath = ":memory:";
+    cfg.httpPort = 0;
+    CHECK(app.start(cfg, "test", &err));
+    std::atomic<int> reports{0};
+    app.setDiagnostics([&](bool, const std::function<void(const std::string&)>&, std::string*) { ++reports; return std::string(); }, dir.u8string());
+    WebSocket ws;
+    CHECK(ws.connect("127.0.0.1", app.httpPort(), "/ws", 2000, &err));
+    std::atomic<bool> end{false};
+    std::thread asks([&] { while (!end && ws.sendText("{\"cmd\":\"diagnostics\"}")) {} });
+    std::thread reads([&] { WsMessage m; while (ws.receive(m, nullptr)) {} });
+    while (!reports) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    app.stop();
+    const int then = reports;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(reports == then);
+    end = true;
+    ws.shutdown();
+    asks.join();
+    reads.join();
+  }
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }
 
 // The user's windows and a marker's decoder: saved in the frequency folder

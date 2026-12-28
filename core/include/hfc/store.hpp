@@ -123,8 +123,16 @@ class Store {
   void putEmission(int rx, const Emission& e, const std::string& label);
   void putDecode(int rx, const DecodeEvent& d);
   void putFeatures(int rx, uint64_t emissionId, const std::string& json);
-  // Commits now (else once a second, on the next put).
-  void commit();
+  // Commits now (else once a second, on the next put). False if something of
+  // it could not be written.
+  bool commit();
+  // Commits what has waited a second: for when no next put may come.
+  void commitDue();
+  // Why the latest writes did not reach the file ("database or disk is
+  // full"); "" again once a later second's writes did.
+  const std::string& writeError() const { return error_; }
+  // No more than so many pages in the file: a full disk, for the tests.
+  void limitPages(int pages);
 
   // The log's size: the pages in use (the free ones SQLite keeps for reuse
   // left out).
@@ -171,12 +179,15 @@ class Store {
   bool exec(const char* sql, std::string* error = nullptr);
   sqlite3_stmt* prepare(const char* sql);
   void begin();
+  bool write(sqlite3_stmt* s);  // one step of a writing statement; an error is noted
 
   sqlite3* db_ = nullptr;
   sqlite3_stmt* insEmission_ = nullptr;
   sqlite3_stmt* insDecode_ = nullptr;
   int64_t session_ = 0;
   bool inTransaction_ = false;
+  bool batchFailed_ = false;  // since begin()
+  std::string error_;
   double txStarted_ = 0;  // steady clock seconds
 };
 

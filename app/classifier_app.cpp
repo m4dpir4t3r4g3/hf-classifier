@@ -16,6 +16,7 @@
 #include "hfc/fine_history.hpp"
 #include "hfc/http_get.hpp"
 #include "hfc/sigmf.hpp"
+#include "hfc/utf8.hpp"
 
 namespace hfc {
 
@@ -37,7 +38,8 @@ double param(const HttpRequest& q, const char* name, double fallback) {
   if (iso > 0) return iso;
   char* end = nullptr;
   const double v = std::strtod(it->second.c_str(), &end);
-  return end && *end == '\0' ? v : fallback;
+  // (strtod takes "nan" and "inf" too: no limit would hold them.)
+  return end && *end == '\0' && std::isfinite(v) ? v : fallback;
 }
 
 Query queryOf(const HttpRequest& r) {
@@ -256,6 +258,7 @@ bool ClassifierApp::start(const Config& cfg, const std::string& source, std::str
     store_.close();
     return false;
   }
+  stopping_ = false;
   started_ = true;
   reloadRules();  // the user's windows, before the first receiver
   return true;
@@ -264,6 +267,11 @@ bool ClassifierApp::start(const Config& cfg, const std::string& source, std::str
 void ClassifierApp::stop() {
   if (!started_) return;
   started_ = false;
+  // What a command may be waiting for is given up; then no more commands: one
+  // taken after the threads below were waited for would start them again.
+  stopping_ = true;
+  transcriber_.abort();
+  web_.stop();
   transcribeRx_ = -1;
   {
     std::lock_guard<std::mutex> l(transcribeMu_);
@@ -284,7 +292,6 @@ void ClassifierApp::stop() {
   }
   for (auto& [id, r] : rx_)
     if (r->thread.joinable()) r->thread.join();
-  web_.stop();
   std::lock_guard<std::mutex> l(storeMu_);
   store_.endSession(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
   store_.close();
@@ -395,6 +402,11 @@ void ClassifierApp::run(Receiver& r) {
       Receiver::RecordRequest req = std::move(r.recReq);
       r.recReq = {};
       l.unlock();
+      std::string name;
+      {
+        std::lock_guard<std::mutex> lr(rxMu_);  // setReceiver() changes it on a new connection
+        name = r.name;
+      }
       if (list) r.pipeline->setFrequencies(list);
       if (policy) r.pipeline->setDecoderPolicy(*policy);
       for (uint64_t id : ignore) r.pipeline->ignore(id);
@@ -402,7 +414,7 @@ void ClassifierApp::run(Receiver& r) {
       if (req.start && !r.writer.isOpen()) {
         SigmfWriter::Global g;
         g.sampleRate = b.sampleRate;
-        g.hardware = r.name;
+        g.hardware = name;
         g.recorder = "hf_classifier";
         g.description = "task: " + req.task + (req.note.empty() ? "" : "; " + req.note);
         std::string err;
@@ -439,7 +451,7 @@ void ClassifierApp::run(Receiver& r) {
       }
       r.pipeline->process(b.iq.data(), b.iq.size() / 2, b.utc);
       r.pipeline->poll();
-      r.autoRec->block(*r.pipeline, b.iq.data(), b.iq.size() / 2, b.sampleRate, b.centreHz, b.utc, r.writer.isOpen(), r.name);
+      r.autoRec->block(*r.pipeline, b.iq.data(), b.iq.size() / 2, b.sampleRate, b.centreHz, b.utc, r.writer.isOpen(), name);
       r.busySeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - blockStart).count();
       reportUsage(r);
       l.lock();
@@ -623,7 +635,7 @@ std::string ClassifierApp::record(int rx, const std::vector<JsonField>& a) {
   r->recReq.seconds = seconds;
   r->recReq.markHz = mark;
   r->recReq.task = task;
-  r->recReq.note = jsonField(a, "note").substr(0, 200);
+  r->recReq.note = utf8Cut(jsonField(a, "note"), 200);
   r->recReq.base = (std::filesystem::u8path(folder) /
                     (stamp + "_" + task + "_" + num((mark > 0 ? mark : centre) / 1000.0, 1) + "kHz"))
                        .u8string();
@@ -673,6 +685,8 @@ void ClassifierApp::reportUsage(Receiver& r) {
         logTrimmed_ = now;
         due = true;
         keep = logKeepDays_, maxMb = logMaxMb_;
+        const double utc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!clockWatch_.trusted(utc, std::chrono::duration<double>(now.time_since_epoch()).count())) keep = 0;
       }
     }
     if (due) {
@@ -687,6 +701,18 @@ void ClassifierApp::reportUsage(Receiver& r) {
       }
       std::lock_guard<std::mutex> l(sideMu_);
       logBehind_ = behind;
+    }
+  }
+  std::string logError;
+  {
+    // Nothing waits for a next write that may be long in coming; and what
+    // could not be written is said.
+    std::lock_guard<std::mutex> l(storeMu_);
+    store_.commitDue();
+    logError = store_.writeError();
+    if (logError != logError_) {
+      std::fprintf(stderr, "log: %s\n", logError.empty() ? "written again" : ("cannot write: " + logError).c_str());
+      logError_ = logError;
     }
   }
   double iq = 0;
@@ -716,7 +742,7 @@ void ClassifierApp::reportUsage(Receiver& r) {
   r.lastBusy = r.busySeconds;
   std::string j = "{\"type\":\"usage\",\"rx\":" + std::to_string(r.rx) + ",\"cpu\":" + num(100.0 * total / wall, 1) +
                   ",\"load\":" + num(iqDelta > 0 ? 100.0 * total / iqDelta : 0, 1) + ",\"busy\":" + num(100.0 * busy / wall, 1) +
-                  ",\"dropped\":" + num(dropped, 1) + ",\"log_mb\":" + num(logUsedMb_.load(), 1) + ",\"items\":[";
+                  ",\"dropped\":" + num(dropped, 1) + ",\"log_mb\":" + num(logUsedMb_.load(), 1) + ",\"log_error\":" + jsonQuote(logError) + ",\"items\":[";
   bool first = true;
   for (const auto& [name, pct] : items) {
     j += std::string(first ? "" : ",") + "{\"name\":" + jsonQuote(name) + ",\"pct\":" + num(pct, 2) + "}";
@@ -1059,11 +1085,12 @@ void ClassifierApp::runDownloads() {
   progress("running");
   bool any = false;
   for (const Download& d : list) {
+    if (stopping_) break;
     std::string file = d.file, error;
     std::size_t entries = 0;
-    HttpResult r = httpGet(d.url);
+    HttpResult r = httpGet(d.url, 15000, 32u << 20, &stopping_);
     if (!r.error.empty() && !d.fallbackUrl.empty()) {
-      HttpResult f = httpGet(d.fallbackUrl);
+      HttpResult f = httpGet(d.fallbackUrl, 15000, 32u << 20, &stopping_);
       if (f.error.empty()) r = f, file = d.fallbackFile;
     }
     if (!r.error.empty()) {
@@ -1083,7 +1110,7 @@ void ClassifierApp::runDownloads() {
     std::fflush(stdout);
     progress("running");
   }
-  if (any) reloadDatabases();
+  if (any && !stopping_) reloadDatabases();
   progress("done");
   downloading_ = false;
 }
@@ -1186,7 +1213,7 @@ std::string ClassifierApp::saveLock(const std::vector<JsonField>& a) {
   if (!DecoderHost::lockable(decoder)) return "unknown_decoder";
   if (!(hz >= 3e3 && hz <= 3e9)) return "bad_frequency";
   if (!(width == 0 || (width >= 20 && width <= 3000))) return "bad_width";
-  if (label.size() > 80) return "too_long";
+  if (utf8Length(label) > 80) return "too_long";
   {
     std::lock_guard<std::mutex> l(markersMu_);
     std::error_code ec;
@@ -1330,7 +1357,7 @@ std::string ClassifierApp::saveMarker(const std::vector<JsonField>& a) {
   if (!decoder.empty() && !DecoderHost::choosable(decoder)) return "unknown_decoder";
   if (!(hz >= 3e3 && hz <= 3e9)) return "bad_frequency";
   if (label.empty()) return "no_label";
-  if (label.size() > 80 || note.size() > 300) return "too_long";
+  if (utf8Length(label) > 80 || utf8Length(note) > 300) return "too_long";
   if (!demod.empty() && demod != "USB" && demod != "LSB" && demod != "CW" && demod != "AM") return "unknown_mode";
   {
     std::lock_guard<std::mutex> l(markersMu_);
@@ -1530,7 +1557,7 @@ std::string ClassifierApp::databasesJson() const {
         bool safe = color.size() < 40;
         for (char c : color) safe = safe && (std::isalnum(static_cast<unsigned char>(c)) || c == '(' || c == ')' || c == ',' || c == '%' || c == '#' || c == ' ' || c == '.');
         cats += std::string(cats.empty() ? "" : ",") + "{\"key\":" + std::to_string(std::atoi(jsonField(f, "key").c_str())) +
-                ",\"name\":" + jsonQuote(name.substr(0, 40)) + ",\"color\":" + jsonQuote(safe ? color : "") + "}";
+                ",\"name\":" + jsonQuote(utf8Cut(name, 40)) + ",\"color\":" + jsonQuote(safe ? color : "") + "}";
       }
   }
   std::string out = "{\"type\":\"databases\",\"folder\":" + jsonQuote(folder) + ",\"categories\":[" + cats + "],\"can_reload\":" +
@@ -2160,7 +2187,7 @@ HttpResponse ClassifierApp::apiZoom(const HttpRequest& q) {
   HttpResponse r;
   r.contentType = "application/octet-stream";
   std::lock_guard<std::mutex> l(rxMu_);
-  auto it = rx_.find(static_cast<int>(param(q, "rx", 0)));
+  auto it = rx_.find(static_cast<int>(std::clamp(param(q, "rx", 0), -1.0, 1000.0)));
   if (it == rx_.end()) return HttpResponse::notFound();
   r.body = it->second->fine.rows(param(q, "lo", 0), param(q, "hi", 0), param(q, "since", 0));
   return r;
@@ -2225,7 +2252,7 @@ HttpResponse ClassifierApp::apiRadioLog(const HttpRequest& r) {
     if (hz >= q.minHz && hz <= q.maxHz) add(edits[i].entry, &edits[i]);
   }
   // (Only the newest emissions were read: since when.)
-  if (static_cast<int>(es.size()) >= q.limit) return json(s + "],\"complete\":false,\"since\":" + num(es.back().startUtc, 3) + "}");
+  if (!es.empty() && static_cast<int>(es.size()) >= q.limit) return json(s + "],\"complete\":false,\"since\":" + num(es.back().startUtc, 3) + "}");
   return json(s + "],\"complete\":true}");
 }
 

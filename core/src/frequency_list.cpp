@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "hfc/json.hpp"
+#include "hfc/utf8.hpp"
 
 namespace hfc {
 
@@ -160,9 +161,13 @@ bool demodulator(const std::string& token, std::string* ours = nullptr) {
   return false;
 }
 
-// Walks any JSON value for entries (see the header).
+constexpr std::size_t kMaxLabel = 120;  // characters
+
+// Walks any JSON value for entries (see the header). Each level holds a copy
+// of what is inside it, so a list nested deeper than any real one is not read.
 template <typename Add>
-void walk(const std::string& value, const Add& add) {
+void walk(const std::string& value, const Add& add, int depth = 0) {
+  if (depth > 8) return;
   const std::string v = trim(value);
   if (v.empty()) return;
   if (v[0] == '[') {
@@ -194,7 +199,7 @@ void walk(const std::string& value, const Add& add) {
       add(f, label, demod, category);
       return;
     }
-    for (const auto& e : el) walk(e.value, add);
+    for (const auto& e : el) walk(e.value, add, depth + 1);
   } else if (v[0] == '{') {
     std::vector<JsonField> fields;
     if (!parseJsonObject(v, fields, nullptr)) return;
@@ -213,7 +218,7 @@ void walk(const std::string& value, const Add& add) {
       add(f, label, demod, -1);
       return;
     }
-    for (const auto& e : fields) walk(e.value, add);
+    for (const auto& e : fields) walk(e.value, add, depth + 1);
   }
 }
 
@@ -272,7 +277,7 @@ void FrequencyList::add(double hz, const std::string& label, const std::string& 
   e.hz = hz;
   if (e.hz < 3e3 || e.hz > 3e9) return;
   e.label = trim(label);
-  if (e.label.size() > 120) e.label.resize(120);
+  e.label = utf8Cut(e.label, kMaxLabel);
   e.source = source;
   e.mode = modeOf(e.label, &e.baud, &e.shiftHz);
   e.demod = demod.empty() ? demodFor(e.mode) : demod;
@@ -330,7 +335,7 @@ std::size_t FrequencyList::addEibi(const std::string& text, const std::string& s
       e.mode = e.hz >= 148.5e3 ? "AM broadcast" : "";  // below long wave: VLF stations, no programme
       e.demod = "AM";
     }
-    if (e.label.size() > 120) e.label.resize(120);
+    e.label = utf8Cut(e.label, kMaxLabel);
     // "0000-2400" is the whole day: no hours to check.
     if (f[1].size() == 9 && f[1][4] == '-' && f[1] != "0000-2400") {
       const int a = std::atoi(f[1].substr(0, 4).c_str()), b = std::atoi(f[1].substr(5, 4).c_str());

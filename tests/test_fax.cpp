@@ -118,6 +118,29 @@ TEST(fax_picture_from_a_whole_transmission) {
   CHECK(worst > 0.97);
 }
 
+// Half an hour without a picture (a lock's decoder waits for days): what was
+// heard is dropped then, and a chart after it is still read whole.
+TEST(fax_is_read_after_half_an_hour_of_nothing) {
+  const double rate = 8000;
+  FaxDecoder d(rate, 1900);
+  std::vector<float> x(3777);
+  double ph = 0;
+  for (double s = 0; s < 1830; s += static_cast<double>(x.size()) / rate) {
+    for (float& v : x) {
+      ph = std::fmod(ph + 2 * 3.14159265358979 * 1900 / rate, 2 * 3.14159265358979);
+      v = 0.5f * static_cast<float>(std::sin(ph));
+    }
+    d.process(x.data(), x.size());
+  }
+  CHECK(!d.recognised() && d.take().empty());
+  // (Without its tones: found by its lines alone.)
+  const auto chart = faxModulate(faxTestChart(90), rate, false);
+  d.process(chart.data(), chart.size());
+  CHECK(d.recognised() && d.linesPerMinute() == 120);
+  const auto im = d.finish();
+  CHECK(im && im->height >= 88);
+}
+
 TEST(fax_from_the_middle_mistuned_and_at_another_rate) {
   // No tones (reception began inside the chart), the receiver 300 Hz off,
   // 8 kHz audio: recognised, black and white found by themselves.

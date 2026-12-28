@@ -137,6 +137,7 @@ void AutoRecordShared::configure(const AutoRecordRules& rules, const std::string
     std::lock_guard<std::mutex> l(mu_);
     clean = !folder.empty() && folder != cleaned_;
     if (clean) cleaned_ = folder;
+    ++reading_;
   }
   if (!folder.empty()) {
     std::error_code ec;
@@ -160,6 +161,13 @@ void AutoRecordShared::configure(const AutoRecordRules& rules, const std::string
   rules_ = rules;
   folder_ = folder;
   ++generation_;
+  // (The reading may have missed them, or met them half renamed.)
+  for (const auto& f : keptMeanwhile_) sizes[f.base] = f.bytes;
+  for (const auto& b : goneMeanwhile_) sizes.erase(b);
+  if (--reading_ == 0) {
+    keptMeanwhile_.clear();
+    goneMeanwhile_.clear();
+  }
   files_.clear();
   usedBytes_ = 0;
   for (const auto& [base, bytes] : sizes) {
@@ -242,8 +250,16 @@ void AutoRecordShared::ended(bool kept, const std::string& base, uint64_t bytes,
     recent_.push_back({hz, widthHz, utc});
     const double span = std::max(60.0, rules_.againMinutes * 60.0);
     while (!recent_.empty() && (recent_.size() > 2000 || utc - recent_.front().utc > span)) recent_.pop_front();
-    files_.push_back({base, bytes});
+    // Already there if configure() read the folder just before this.
+    const auto same = std::find_if(files_.rbegin(), files_.rend(), [&](const File& f) { return f.base == base; });
+    if (same != files_.rend()) {
+      usedBytes_ -= std::min(usedBytes_, same->bytes);
+      same->bytes = bytes;
+    } else {
+      files_.push_back({base, bytes});
+    }
     usedBytes_ += bytes;
+    if (reading_) keptMeanwhile_.push_back({base, bytes});
     lastFile_ = std::filesystem::u8path(base).filename().u8string();
     lastWhat_ = what;
     lastHz_ = hz;
@@ -256,6 +272,7 @@ void AutoRecordShared::ended(bool kept, const std::string& base, uint64_t bytes,
         remove.push_back(files_.front().base);
         usedBytes_ -= std::min(usedBytes_, files_.front().bytes);
         files_.pop_front();
+        if (reading_) goneMeanwhile_.push_back(remove.back());
       }
     }
   }

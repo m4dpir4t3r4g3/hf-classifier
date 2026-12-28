@@ -1,5 +1,7 @@
 #include "hfc/websocket.hpp"
 
+#include "hfc/utf8.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -49,35 +51,7 @@ bool headerHasToken(const std::string& header, const std::string& name, const st
   return false;
 }
 
-bool validUtf8(const std::vector<uint8_t>& v) {
-  std::size_t i = 0;
-  const std::size_t n = v.size();
-  while (i < n) {
-    const uint8_t c = v[i];
-    std::size_t len;
-    uint32_t cp, min;
-    if (c < 0x80) {
-      ++i;
-      continue;
-    } else if ((c & 0xE0) == 0xC0) {
-      len = 2, cp = c & 0x1F, min = 0x80;
-    } else if ((c & 0xF0) == 0xE0) {
-      len = 3, cp = c & 0x0F, min = 0x800;
-    } else if ((c & 0xF8) == 0xF0) {
-      len = 4, cp = c & 0x07, min = 0x10000;
-    } else {
-      return false;
-    }
-    if (n - i < len) return false;
-    for (std::size_t k = 1; k < len; ++k) {
-      if ((v[i + k] & 0xC0) != 0x80) return false;
-      cp = (cp << 6) | (v[i + k] & 0x3F);
-    }
-    if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-    i += len;
-  }
-  return true;
-}
+bool validUtf8(const std::vector<uint8_t>& v) { return hfc::validUtf8(reinterpret_cast<const char*>(v.data()), v.size()); }
 
 bool controlOpcode(WsOpcode op) { return (static_cast<uint8_t>(op) & 0x8) != 0; }
 
@@ -440,10 +414,15 @@ bool WebSocket::receive(WsMessage& msg, std::string* error) {
 }
 
 void WebSocket::resetStream() {
-  decoder_ = WsFrameDecoder();
+  decoder_ = WsFrameDecoder(maxMessage_);
   fragments_.clear();
   inFragment_ = false;
   closeSent_ = false;
+}
+
+void WebSocket::abort() {
+  open_ = false;
+  sock_.shutdown();
 }
 
 void WebSocket::shutdown() {

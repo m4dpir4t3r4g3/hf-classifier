@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+Fixed
+- **A long note of a marker no longer costs the window its connection.** The
+  marker's name and note, and any list's label, were cut at 120 bytes, which
+  could split a Cyrillic letter; the browser then closed the connection, again
+  at every retry ("No connection to the program"). Now 120 characters are
+  kept, and nothing that is not valid text is sent to the window.
+- **A window that is open but frozen no longer stops the program.** On
+  Windows, once some 4,100 messages waited for it, the program waited for it
+  for ever, reception included. It is let go now, and connects again by itself.
+- **The close view no longer stays black** when one of its requests to the
+  program is never answered: it asks again after 5 seconds. Before, it was
+  black for every signal until the window was loaded again.
+- **A web page open in the same browser can no longer end the program.** One
+  odd request for the radio log (a number that is no number) made it crash,
+  and any site's page could have sent it.
+- **A window left open for days no longer keeps growing in memory.** In
+  Bulgarian it kept thousands of old copies of a long text, and a lock's box
+  kept every line of a transmission without a pause. The window shows the
+  latest 60,000 to 80,000 characters of a signal and 3,000 lines of a lock;
+  the log and *History* have everything.
+- **Closing the program no longer waits for a download** from a site that does
+  not answer (45 seconds and more), nor for the last words of a transcription
+  just switched off. A command from the window at that moment no longer makes
+  the program end with a crash.
+- The size of the automatic recordings' folder stays right when a recording
+  ends while the rules are being changed.
+- **A full disk is no longer passed over in silence.** When the log cannot be
+  written, the load display turns red and says so; the log goes on by itself
+  once there is room. What was received in between is not in the log.
+- **The log's limit in megabytes also holds in one long session of few
+  signals with much text;** nothing was deleted there before.
+- The last second of the log is saved also when nothing follows it.
+- When the computer's clock is set to another time, nothing is deleted from
+  the log by age for an hour: a wrong date, soon put right, does not cost the log.
+- The signals left undecoded are no longer remembered one by one for as long
+  as the program runs.
+- **A radiofax decoder that waits longer than half an hour** (a lock, or a
+  window with *FAX* chosen) no longer reads memory it has given back, which
+  could end the program, and reads the next chart whole.
+- An interference comb whose every other line was measured first is learnt with
+  its right spacing once the lines between are measured; they were left as
+  unknown signals before.
+- Morse at the very edge of what is measured beside a modem is no longer
+  compared with a value from outside it.
+- A receiver's name is no longer read while a new connection changes it, nor
+  the measurements of a diagnostic report used once it has ended.
+- A marker's and a lock's name may have 80 letters in Cyrillic too, not 40,
+  and a marker's note 300.
+- Commands to the program are checked more strictly: no message over 1 MB, no
+  impossible frequency passed on to SDRconnect, no broken characters, no
+  frequency list nested without end.
+
 ## 0.9.4 (2026-12-27): twelfth preview release
 
 Fixed

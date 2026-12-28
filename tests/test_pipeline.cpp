@@ -306,6 +306,31 @@ TEST(decoder_host_plans_ft8_bands_inside_the_bandwidth) {
   CHECK(host.ftxBands().empty());
 }
 
+// Emissions left undecoded are counted for good, but not remembered one by
+// one for as long as the program runs.
+TEST(decoder_host_forgets_the_emissions_it_left) {
+  Channelizer ch(250000);
+  DecoderHost::Config cfg;
+  DecoderHost host(ch, cfg);
+  host.setCentre(9000000);
+  std::size_t most = 0;
+  for (int i = 1; i <= 5000; ++i) {
+    host.ignore(static_cast<uint64_t>(i));
+    Emission e;
+    e.id = static_cast<uint64_t>(i);
+    e.startUtc = 1.7e9 + i;
+    e.endUtc = e.startUtc + 1;
+    e.centreHz = 9000000;
+    e.loHz = 8999900;
+    e.hiHz = 9000100;
+    e.ended = true;
+    host.emissionEnded(e);
+    most = std::max(most, host.usage().leftKept);
+  }
+  CHECK(host.usage().ignored == 5000);
+  CHECK(most < 100);
+}
+
 TEST(decoder_host_candidates_follow_bandwidth) {
   auto has = [](const std::vector<std::string>& v, const char* n) {
     return std::find(v.begin(), v.end(), n) != v.end();

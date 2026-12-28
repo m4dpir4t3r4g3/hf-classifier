@@ -17,11 +17,12 @@ double steadyNow() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-Client::Handlers handlersFor(ClassifierApp& app, const bool* want, const std::atomic<ProbeLevels*>* probe) {
+Client::Handlers handlersFor(ClassifierApp& app, const bool* want, const std::atomic<ProbeLevels*>* probe, std::mutex* probeMu) {
   Client::Handlers h;
-  h.onIq = [&app, want, probe](Device d, const IqBlock& b) {
-    if (ProbeLevels* lv = probe->load()) {
-      lv->add(d, b);
+  h.onIq = [&app, want, probe, probeMu](Device d, const IqBlock& b) {
+    if (probe->load()) {
+      std::lock_guard<std::mutex> l(*probeMu);
+      if (ProbeLevels* lv = probe->load()) lv->add(d, b);
       return;
     }
     const int rx = d == Device::Primary ? 0 : 1;
@@ -48,7 +49,7 @@ Client::Handlers handlersFor(ClassifierApp& app, const bool* want, const std::at
 
 }  // namespace
 
-SdrconnectSource::SdrconnectSource(ClassifierApp& app) : app_(app), client_(handlersFor(app, want_, &probeLevels_)) {
+SdrconnectSource::SdrconnectSource(ClassifierApp& app) : app_(app), client_(handlersFor(app, want_, &probeLevels_, &probeLevelsMu_)) {
   app_.setControl([this](int rx, const std::string& cmd, const std::vector<JsonField>& a) { return control(rx, cmd, a); });
   app_.setTuning([this](int rx, double& vfo, std::string& mode) {
     const Device d = rx == 0 ? Device::Primary : Device::Secondary;
@@ -82,11 +83,17 @@ double SdrconnectSource::vfoFor(const std::string& mode, double f, double bw) {
   return f;
 }
 
+namespace {
+// Any frequency a receiver could have; not infinity, nor "not a number".
+bool tunable(double hz) { return hz >= 1 && hz <= 3e9; }
+}  // namespace
+
 std::string SdrconnectSource::control(int rx, const std::string& cmd, const std::vector<JsonField>& a) {
   const Device d = rx == 0 ? Device::Primary : Device::Secondary;
   if (!client_.connected()) return "not_connected";
   if (cmd == "tune") {
     const std::string centre = jsonField(a, "centre");
+    if (!tunable(std::atof(centre.c_str()))) return "bad_frequency";
     const auto got = client_.setAndConfirm(prop::kCenterFrequency, centre, d, 2000);
     if (!got || std::atof(got->c_str()) != std::atof(centre.c_str()))
       return "refused_centre:" + got.value_or("");
@@ -106,7 +113,8 @@ std::string SdrconnectSource::control(int rx, const std::string& cmd, const std:
   const double f = std::atof(jsonField(a, "freq").c_str());
   const std::string mode = jsonField(a, "mode");
   double bw = std::atof(jsonField(a, "bw").c_str());
-  if (!(bw > 0)) bw = 3000;
+  if (!(bw > 0 && bw <= 1e6)) bw = 3000;
+  if (!tunable(f)) return "bad_frequency";
   if (mode != "USB" && mode != "LSB" && mode != "CW" && mode != "AM") return "unknown_mode";
   // "dial": `freq` is where the receiver is set (a frequency list's entry),
   // not the middle of a signal.
@@ -175,7 +183,10 @@ bool SdrconnectSource::serveProbe(const SdrconnectOptions& opt, const std::funct
     };
     probeLevels_ = &levels;
     result = runProbe(client_, levels, o);
-    probeLevels_ = nullptr;
+    {
+      std::lock_guard<std::mutex> l(probeLevelsMu_);  // the reader thread may be adding to it
+      probeLevels_ = nullptr;
+    }
     std::fflush(stdout);
     // As before the measuring: devices, IQ, the rate and centre asked for.
     lastState_.clear();

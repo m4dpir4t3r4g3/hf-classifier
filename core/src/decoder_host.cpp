@@ -1340,6 +1340,13 @@ void DecoderHost::setPolicy(const Config& p) {
   enforce();
 }
 
+void DecoderHost::forgetLeft(uint64_t id) {
+  const auto it = left_.find(id);
+  if (it == left_.end()) return;
+  ++leftBefore_[it->second];
+  left_.erase(it);
+}
+
 void DecoderHost::ignore(uint64_t id) {
   left_[id] = 'i';
   auto it = byEmission_.find(id);
@@ -2302,6 +2309,7 @@ void DecoderHost::setCentre(double hz) {
   while (!sessions_.empty()) endSession(sessions_.begin());
   expireParked(1e300);
   byEmission_.clear();
+  for (const auto& [id, e] : active_) forgetLeft(id);
   active_.clear();
   centre_ = hz;
   planFtx();
@@ -3243,6 +3251,7 @@ void DecoderHost::emissionEnded(const Emission& e) {
     if (a->second.ended && e.endUtc - a->second.endUtc > 60) {
       for (auto& [cid, b] : ftx_) b->emissionsReported.erase(a->first);
       for (auto& [cid, b] : hfdl_) b->emissionsReported.erase(a->first);
+      forgetLeft(a->first);
       a = active_.erase(a);
     } else {
       ++a;
@@ -3875,7 +3884,10 @@ DecoderHost::Usage DecoderHost::usage() const {
     i.lock = id;
     u.sessions.push_back(i);
   }
-  for (const auto& [id, why] : left_) (why == 'g' ? u.givenUp : why == 'i' ? u.ignored : u.measuredOnly) += 1;
+  auto count = [&u](char why, int n) { (why == 'g' ? u.givenUp : why == 'i' ? u.ignored : u.measuredOnly) += n; };
+  for (const auto& [why, n] : leftBefore_) count(why, n);
+  for (const auto& [id, why] : left_) count(why, 1);
+  u.leftKept = left_.size();
   for (const auto& [id, e] : active_) {
     auto l = left_.find(id);
     if (l != left_.end() && !byEmission_.count(id)) u.leftRecent.emplace_back(id, l->second);

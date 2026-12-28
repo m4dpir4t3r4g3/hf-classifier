@@ -41,6 +41,25 @@ struct IqInput {
   double utc = 0;           // of the first sample
 };
 
+// Whether the computer's clock may be trusted to delete by. When it is set
+// to another time (by more than ten minutes, against the clock that only
+// runs), not for an hour: a wrong time, put right again, would otherwise
+// cost the whole log. (A clock already wrong at the start is not seen.)
+class ClockWatch {
+ public:
+  bool trusted(double utc, double steady) {
+    const double offset = utc - steady;
+    if (known_ && (offset > offset_ + 600 || offset < offset_ - 600)) until_ = steady + 3600;
+    known_ = true;
+    offset_ = offset;
+    return steady >= until_;
+  }
+
+ private:
+  bool known_ = false;
+  double offset_ = 0, until_ = -1e300;
+};
+
 class ClassifierApp {
  public:
   struct Config {
@@ -258,6 +277,7 @@ class ClassifierApp {
   ControlFn control_;
   std::atomic<uint64_t> dropped_{0};
   std::atomic<bool> started_{false};
+  std::atomic<bool> stopping_{false};  // stop() began: downloads are given up
   mutable std::mutex sideMu_;  // the members below
   std::string mode_ = "live", sourceState_, sourceDetail_, systemLanguage_ = "en";
   SettingsProvider settingsProvider_;
@@ -270,6 +290,8 @@ class ClassifierApp {
   int logKeepDays_ = 0, logMaxMb_ = 0;  // under sideMu_, as the two below
   std::chrono::steady_clock::time_point logTrimmed_{};
   bool logBehind_ = false;
+  ClockWatch clockWatch_;
+  std::string logError_;  // under storeMu_: Store::writeError(), as last reported
   std::atomic<double> logUsedMb_{0};
   std::atomic<long long> session_{0};  // this run's session in the log (in the status: a browser sees a restart)
   std::mutex markerSpeedMu_;

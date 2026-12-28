@@ -97,6 +97,9 @@ class Transcriber {
   // Transcribes what is waiting (the current stretch too), unless `discard`,
   // then stops and frees the model.
   void stop(bool discard = false);
+  // Gives up what is being transcribed and what waits, without waiting for
+  // it; also ends a stop() that waits in another thread. Then stop().
+  void abort();
   bool running() const;
 
   // Mono audio at `rate`, `utc` of its first sample.

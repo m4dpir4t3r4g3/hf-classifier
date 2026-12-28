@@ -25,7 +25,7 @@ bool parseJsonArray(const std::string& text, std::vector<JsonField>& elements, s
 // The value of `key`, or "" if absent.
 std::string jsonField(const std::vector<JsonField>& fields, const std::string& key);
 
-// "text" with JSON escapes.
+// "text" with JSON escapes; bytes that are not UTF-8 become U+FFFD.
 std::string jsonQuote(const std::string& text);
 
 // Writes indented JSON. Calls must form a valid document: key() before every

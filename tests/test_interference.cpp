@@ -128,6 +128,26 @@ TEST(interference_keeps_an_inexact_comb_near_its_lines) {
   CHECK(three.combs().empty());
 }
 
+TEST(interference_takes_in_the_lines_between) {
+  // Every other line of a comb measured first (the order is chance): a comb
+  // of twice the spacing, until the lines between are measured too.
+  InterferenceModel m;
+  for (int k : {0, 2, 4, 6}) m.observeLine(14056600 + 8000.0 * k, 10);
+  auto combs = m.combs();
+  CHECK(combs.size() == 1 && std::fabs(combs[0].spacingHz - 16000) < 3);
+  CHECK(!m.observeLine(14064600, 11) && !m.onComb(14064600));  // one line there may be a station's
+  CHECK(m.observeLine(14080600, 12));
+  combs = m.combs();
+  CHECK(combs.size() == 1 && std::fabs(combs[0].spacingHz - 8000) < 2 && combs[0].members == 6);
+  for (int k = 0; k <= 6; ++k) CHECK(m.onComb(14056600 + 8000.0 * k));
+  CHECK(!m.onComb(14060600));
+  // Lines that fit no part of the spacing change nothing.
+  InterferenceModel n;
+  for (int k = 0; k < 4; ++k) n.observeLine(14056600 + 16000.0 * k, 10);
+  for (double f : {14063000.0, 14066100.0, 14083300.0}) CHECK(!n.observeLine(f, 11));
+  CHECK(n.combs().size() == 1 && std::fabs(n.combs()[0].spacingHz - 16000) < 1);
+}
+
 TEST(interference_is_kept_and_forgotten) {
   InterferenceModel m;
   for (int k = 0; k < 6; ++k) m.observeLine(8000.0 * (440 + k) + 600, 1000);

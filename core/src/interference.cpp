@@ -191,7 +191,41 @@ bool InterferenceModel::observeLine(double hz, double utc) {
       mergeCombs();
       return true;
     }
+  if (divideComb(utc)) return true;
   return findCombs(utc);
+}
+
+// Lines between those of a comb: every other one of its lines (or every
+// third or fourth) was measured first, and its spacing taken for twice what
+// it is. With two lines on none that fit the smaller spacing, and half its
+// places filled as for a new comb, it is the comb's. (Without this they were
+// on none until four of them made a second comb.) One across HF keeps its
+// spacing: that is known.
+bool InterferenceModel::divideComb(double utc) {
+  for (auto& c : combs_) {
+    if (c.exact) continue;
+    for (int div = 2; div <= 4 && c.spacingHz / div >= 1000; ++div) {
+      InterferenceComb d = c;
+      d.spacingHz = c.spacingHz / div;
+      d.offsetHz = normalised(c.offsetHz, d.spacingHz);
+      const std::vector<double> f = membersOf(d);
+      int between = 0;
+      long lo = 0, hi = 0;
+      for (std::size_t i = 0; i < f.size(); ++i) {
+        long k = 0;
+        combDistance(d, f[i], &k);
+        lo = i ? std::min(lo, k) : k, hi = i ? std::max(hi, k) : k;
+        between += !onCombLocked(f[i], nullptr) && !broadcastBand(f[i]);
+      }
+      if (between < 2 || 2 * static_cast<long>(f.size()) < hi - lo + 1) continue;
+      c = d;
+      c.lastUtc = std::max(c.lastUtc, utc);
+      refit(c);
+      mergeCombs();
+      return true;
+    }
+  }
+  return false;
 }
 
 // Combs among the lines on none yet: of every pair 1 to 16 kHz apart, the

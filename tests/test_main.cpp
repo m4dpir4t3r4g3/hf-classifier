@@ -25,6 +25,7 @@
 #include "hfc/json.hpp"
 #include "hfc/sdrconnect.hpp"
 #include "hfc/sigmf.hpp"
+#include "hfc/utf8.hpp"
 #include "hfc/web_server.hpp"
 #include "hfc/websocket.hpp"
 
@@ -322,6 +323,94 @@ TEST(json_reads_sdrconnect_messages) {
   CHECK(!parseJsonObject("{\"a\":\"b", f, nullptr));
   CHECK(!parseJsonObject("[1]", f, nullptr));
   CHECK(parseJsonObject("{}", f, nullptr) && f.empty());
+}
+
+TEST(utf8_is_mended_and_cut_between_characters) {
+  const std::string a = "\xD0\xB0";  // Cyrillic a, 2 bytes
+  CHECK(validUtf8("abc" + a) && !validUtf8("abc\xD0") && !validUtf8(std::string("\xED\xB0\x80")) && !validUtf8("\xC0\x80"));
+  CHECK(mendUtf8("x\xD0") == "x\xEF\xBF\xBD" && mendUtf8("x" + a) == "x" + a);
+  CHECK(utf8Length("x" + a + a) == 3);
+  CHECK(utf8Cut("x" + a + a, 2) == "x" + a && utf8Cut(a, 5) == a && utf8Cut("", 3).empty());
+  // JSON: always UTF-8, whatever the text; a lone surrogate is refused.
+  CHECK(jsonQuote("x\xD0") == "\"x\xEF\xBF\xBD\"" && jsonQuote(a) == "\"" + a + "\"");
+  std::vector<JsonField> f;
+  CHECK(!parseJsonObject("{\"a\":\"\\udc00\"}", f, nullptr) && !parseJsonObject("{\"a\":\"\\ud800\"}", f, nullptr));
+  CHECK(parseJsonObject("{\"a\":\"\\ud83d\\ude00\"}", f, nullptr) && jsonField(f, "a") == "\xF0\x9F\x98\x80");
+}
+
+// A window that is open but does not read (frozen): it is let go when its
+// queue is full, and neither the thread that broadcasts nor stop() waits for
+// it. Before, on Windows, the broadcast never returned.
+TEST(web_server_lets_go_of_a_window_that_does_not_read) {
+  WebServer w;
+  std::atomic<int> open{0};
+  w.websocket("/ws", [&](int) { ++open; }, [](int, const std::string&) {});
+  std::string err;
+  CHECK(w.start("127.0.0.1", 0, &err));
+  WebSocket stuck;
+  CHECK(stuck.connect("127.0.0.1", w.port(), "/ws", 2000, &err));
+  for (int i = 0; i < 400 && !open; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  CHECK(open == 1);
+  std::atomic<bool> done{false};
+  std::thread t([&] {
+    const std::string text(16000, 'x');
+    for (int i = 0; i < 6000; ++i) w.broadcastText(text);
+    done = true;
+  });
+  auto within = [](const std::function<bool()>& cond, int ms) {
+    for (int k = 0; k < ms / 10 && !cond(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return cond();
+  };
+  // (Well under the 15 s after which a send gives up by itself.)
+  CHECK(within([&] { return done.load(); }, 8000));
+  CHECK(within([&] { return w.clients() == 0; }, 5000));
+  stuck.shutdown();  // frees a broadcast that hangs, so that a failure ends
+  t.join();
+  w.stop();
+}
+
+// stop() with a window that does not read, before its queue is full.
+TEST(web_server_stops_while_a_window_does_not_read) {
+  WebServer w;
+  std::atomic<int> open{0};
+  w.websocket("/ws", [&](int) { ++open; }, [](int, const std::string&) {});
+  CHECK(w.start("127.0.0.1", 0, nullptr));
+  WebSocket stuck;
+  CHECK(stuck.connect("127.0.0.1", w.port(), "/ws", 2000, nullptr));
+  for (int i = 0; i < 400 && !open; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  const std::string text(64000, 'x');
+  for (int i = 0; i < 1000; ++i) w.broadcastText(text);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  std::atomic<bool> done{false};
+  std::thread t([&] {
+    w.stop();
+    done = true;
+  });
+  for (int i = 0; i < 800 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(done);
+  stuck.shutdown();
+  t.join();
+}
+
+TEST(web_server_sends_only_utf8_and_takes_no_huge_message) {
+  WebServer w;
+  std::atomic<std::size_t> got{0};
+  w.websocket("/ws", [&](int c) { w.sendText(c, "cut \xD0"); }, [&](int, const std::string& t) { got = t.size(); });
+  CHECK(w.start("127.0.0.1", 0, nullptr));
+  WebSocket ws;
+  WsMessage m;
+  CHECK(ws.connect("127.0.0.1", w.port(), "/ws", 2000, nullptr));
+  CHECK(ws.receive(m, nullptr) && m.text() == "cut \xEF\xBF\xBD");
+  w.broadcastText("\xD0 cut");
+  CHECK(ws.receive(m, nullptr) && m.text() == "\xEF\xBF\xBD cut");
+  CHECK(ws.sendText(std::string(200000, 'x')));  // more than the largest radio log entry
+  for (int i = 0; i < 400 && got == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  CHECK(got == 200000);
+  got = 0;
+  ws.sendText(std::string(2 << 20, 'x'));
+  CHECK(!ws.receive(m, nullptr) && got == 0);  // closed
+  ws.shutdown();
+  w.stop();
 }
 
 TEST(json_writer_output_reads_back) {
